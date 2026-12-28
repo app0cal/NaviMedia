@@ -1,3 +1,4 @@
+import {PlaylistBrowser} from "./PlaylistBrowser";
 import React, { FormEvent, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
@@ -45,22 +46,6 @@ type Playlist = {
   last_error: string | null;
 };
 
-type PlaylistItem = {
-  id: number;
-  playlist_id: number;
-  source: string;
-  provider_id: string;
-  url: string;
-  title: string;
-  artist: string;
-  position: number;
-  active: boolean;
-  download_status: string;
-  output_path: string | null;
-  last_error: string | null;
-  download_job_id: number | null;
-};
-
 type Settings = {
   audio_format: string;
   audio_formats: string[];
@@ -103,9 +88,7 @@ function App() {
   const [activeView, setActiveView] = useState<ActiveView>("download");
   const [jobs, setJobs] = useState<Job[]>([]);
   const [tracked, setTracked] = useState<Playlist[]>([]);
-  const [items, setItems] = useState<Record<number, PlaylistItem[]>>({});
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
-  const expandedRef = useRef(expanded);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [url, setUrl] = useState("");
   const [queueOnly, setQueueOnly] = useState(false);
@@ -123,10 +106,6 @@ function App() {
   const [jobTotal, setJobTotal] = useState(0);
   const [hasMoreJobs, setHasMoreJobs] = useState(false);
   const isPlaylist = playlistUrl(url);
-
-  useEffect(() => {
-    expandedRef.current = expanded;
-  }, [expanded]);
 
   async function loadJobs(offset = currentOffset.current) {
     setLoadingJobs(true);
@@ -157,18 +136,10 @@ function App() {
     setTracked(data.playlists);
   }
 
-  async function loadPlaylistItems(playlistId: number) {
-    const data = await api<{ items: PlaylistItem[] }>(
-      `/api/playlists/${playlistId}/items?limit=500`,
-    );
-    setItems((current) => ({ ...current, [playlistId]: data.items }));
-  }
-
   async function refreshAll() {
     setNotice(null);
     try {
       await Promise.all([loadJobs(), loadTracked(), loadSettings()]);
-      await Promise.all([...expandedRef.current].map(loadPlaylistItems));
     } catch (error) {
       setNotice({ kind: "error", text: messageFor(error) });
     }
@@ -184,22 +155,11 @@ function App() {
     };
     const refreshJobs = () => debounce(() => void Promise.all([loadJobs(), loadTracked()]));
     const refreshPlaylists = () => debounce(() => void Promise.all([loadTracked(), loadJobs()]));
-    const refreshItems = (event: MessageEvent) => {
-      let playlistId: number | undefined;
-      try {
-        playlistId = JSON.parse(event.data).playlist_id;
-      } catch {
-        return;
-      }
-      if (playlistId && expandedRef.current.has(playlistId)) {
-        debounce(() => void Promise.all([loadPlaylistItems(playlistId!), loadJobs(), loadTracked()]));
-      }
-    };
     events.addEventListener("connected", refreshJobs);
     events.addEventListener("job", refreshJobs);
     events.addEventListener("jobs", refreshJobs);
     events.addEventListener("playlist", refreshPlaylists);
-    events.addEventListener("playlist-items", refreshItems as EventListener);
+    events.addEventListener("playlist-items", refreshJobs);
     return () => {
       window.clearTimeout(timer);
       events.close();
@@ -368,18 +328,15 @@ function App() {
     }
   }
 
-  async function toggleItems(playlistId: number) {
-    const next = new Set(expanded);
-    if (next.has(playlistId)) {
-      next.delete(playlistId);
-    } else {
-      next.add(playlistId);
-      await loadPlaylistItems(playlistId);
-    }
-    setExpanded(next);
+  function toggleItems(playlistId: number) {
+    setExpanded(previous => {
+      const next = new Set(previous);
+      if (!next.delete(playlistId)) next.add(playlistId);
+      return next;
+    });
   }
 
-  const commonItemProps = { items, expanded, onToggle: toggleItems };
+  const commonItemProps = { expanded, onToggle: toggleItems };
   const jobStart = jobs.length ? jobOffset + 1 : 0;
   const jobEnd = Math.min(jobOffset + jobs.length, jobTotal);
   const jobSummary = !jobsLoaded
@@ -477,6 +434,10 @@ function App() {
                 <TrackedTable
                   playlists={tracked}
                   busyAction={busyAction}
+                  retryChild={(parent, child) => action("retry-"+parent, async () => {
+                    await api(`/api/jobs/${parent}/retry-failed?child_id=${child}`, {method:"POST"});
+                    await Promise.all([loadJobs(), loadTracked()]);
+                  })}
                   onCheck={checkPlaylist}
                   onUpdate={updatePlaylist}
                   {...commonItemProps}
@@ -551,7 +512,6 @@ function App() {
 }
 
 type ItemExpansionProps = {
-  items: Record<number, PlaylistItem[]>;
   expanded: Set<number>;
   onToggle: (playlistId: number) => void;
 };
@@ -559,19 +519,20 @@ type ItemExpansionProps = {
 function TrackedTable({
   playlists,
   busyAction,
+  retryChild,
   onCheck,
   onUpdate,
-  items,
   expanded,
   onToggle,
 }: {
   playlists: Playlist[];
   busyAction: string | null;
+  retryChild: (parent:number, child:number)=>void;
   onCheck: (playlist: Playlist) => void;
   onUpdate: (playlist: Playlist, patch: Partial<Playlist>) => void;
 } & ItemExpansionProps) {
   return (
-    <div className="table-wrap">
+    <div className="table-wrap playlist-table">
       <table className="tracked-table">
         <thead>
           <tr>
@@ -589,7 +550,7 @@ function TrackedTable({
             <React.Fragment key={playlist.id}>
               <tr>
                 <td>
-                  <button className="expand-button" onClick={() => onToggle(playlist.id)}>
+                  <button className="expand-button" aria-expanded={expanded.has(playlist.id)} onClick={() => onToggle(playlist.id)}>
                     <span aria-hidden>{expanded.has(playlist.id) ? "▾" : "▸"}</span>
                     {playlist.title ?? playlist.raw_url}
                   </button>
@@ -634,7 +595,7 @@ function TrackedTable({
                 </td>
               </tr>
               {expanded.has(playlist.id) && (
-                <ItemExpansion items={items[playlist.id]} colSpan={7} />
+                <PlaylistBrowser endpoint={`/api/playlists/${playlist.id}/items`} revision={playlist} tracked columns={7} busy={!!busyAction} retry={playlist.job_id ? id=>retryChild(playlist.job_id!,id) : undefined} />
               )}
             </React.Fragment>
           ))}
@@ -650,7 +611,6 @@ function JobTable({
   busyAction,
   onRetry,
   onSkip,
-  items,
   expanded,
   onToggle,
 }: {
@@ -663,7 +623,7 @@ function JobTable({
   if (loading && !jobs.length) return <div className="empty-state">Loading recent jobs...</div>;
   if (!jobs.length) return <div className="empty-state">No jobs yet.</div>;
   return (
-    <div className="table-wrap">
+    <div className="table-wrap playlist-table">
       <table>
         <thead>
           <tr>
@@ -689,8 +649,8 @@ function JobTable({
                 </td>
                 <td>
                   {job.playlist_id ? (
-                    <button className="expand-button" onClick={() => onToggle(job.playlist_id!)}>
-                      <span aria-hidden>{expanded.has(job.playlist_id) ? "▾" : "▸"}</span>
+                    <button className="expand-button" aria-expanded={expanded.has(-job.id)} onClick={() => onToggle(-job.id)}>
+                      <span aria-hidden>{expanded.has(-job.id) ? "▾" : "▸"}</span>
                       {playlistContext(job)}
                     </button>
                   ) : (
@@ -720,83 +680,16 @@ function JobTable({
                   </div>
                 </td>
               </tr>
-              {job.playlist_id && expanded.has(job.playlist_id) && (
-                job.playlist_run_id ? <RunItems job={job} retry={onRetry} /> :
-                <ItemExpansion items={items[job.playlist_id]} colSpan={8} />
+              {job.playlist_id && expanded.has(-job.id) && (
+                <PlaylistBrowser endpoint={job.playlist_run_id ? `/api/jobs/${job.id}/items` : `/api/playlists/${job.playlist_id}/items`}
+                  revision={job} columns={8} busy={!!busyAction}
+                  retry={job.playlist_run_id && !job.pending_count ? id=>onRetry(job,id) : undefined}/>
               )}
             </React.Fragment>
           ))}
         </tbody>
       </table>
     </div>
-  );
-}
-
-type RunEntry = {
-  id: number; title: string | null; status: string; display_status: string; error: string | null;
-  skip_reason: string | null; child_job_id: number | null; attempts: number;
-};
-
-function RunItems({job,retry}: {job: Job; retry: (job: Job, child?: number) => void}) {
-  const [offset,setOffset] = useState(0);
-  const [page,setPage] = useState<{items: RunEntry[]; total: number}>();
-  const [error,setError] = useState(false);
-  useEffect(() => {
-    let active = true;
-    setError(false);
-    api<{items: RunEntry[]; total: number}>(`/api/jobs/${job.id}/items?offset=${offset}`)
-      .then(result => { if (active) setPage(result); })
-      .catch(() => { if (active) setError(true); });
-    return () => { active = false; };
-  },[job,offset]);
-  return <tr><td colSpan={8}>
-    {error ? "Unable to load downloads" : !page ? "Loading downloads…" : <>
-      {page.items.map(item => <div className="run-entry" key={item.id}>
-        <strong>{item.title || "Unavailable entry"}</strong>
-        <span className={`status ${item.display_status}`}>{item.display_status}</span>
-        <span>{item.error || item.skip_reason}</span>
-        {item.child_job_id && item.attempts > 0 && <a href={`/api/jobs/${item.child_job_id}/logs?attempt=${item.attempts}`} target="_blank" rel="noreferrer">Logs</a>}
-        {item.child_job_id && item.status==="failed" && !job.pending_count &&
-          <button className="link-button" onClick={() => retry(job,item.child_job_id!)}>Retry</button>}
-      </div>)}
-      {offset > 0 && <button onClick={() => setOffset(offset-50)}>Previous</button>}
-      {offset+50 < page.total && <button onClick={() => setOffset(offset+50)}>Next</button>}
-    </>}
-  </td></tr>;
-}
-
-function ItemExpansion({ items, colSpan }: { items?: PlaylistItem[]; colSpan: number }) {
-  return (
-    <tr className="item-expansion-row">
-      <td colSpan={colSpan}>
-        {!items ? (
-          <div className="empty-state compact">Loading playlist items...</div>
-        ) : !items.length ? (
-          <div className="empty-state compact">No successful inventory yet.</div>
-        ) : (
-          <div className="playlist-items">
-            <div className="playlist-item heading">
-              <span>#</span>
-              <span>Title</span>
-              <span>Artist</span>
-              <span>Membership</span>
-              <span>Download</span>
-            </div>
-            {items.map((item) => (
-              <div className="playlist-item" key={item.id}>
-                <span className="mono">{item.position}</span>
-                <span title={item.url}>{item.title}</span>
-                <span>{item.artist}</span>
-                <span>{item.active ? "Current" : "Removed"}</span>
-                <span className={item.last_error ? "error-cell" : ""}>
-                  {item.last_error ?? item.download_status}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </td>
-    </tr>
   );
 }
 
@@ -826,6 +719,7 @@ function SettingsPanel({
         </div>
         <form className="format-form" onSubmit={onSave}>
           <SettingSelect label="Audio format" value={settings?.audio_format} options={settings?.audio_formats} onChange={(value) => select("audio_format", value)} />
+          <small>Missing song covers use the configured default image ({settings?.default_thumbnail_path}). Default thumbnail mode also embeds it in new downloads.</small>
           <SettingSelect label="Thumbnails" value={settings?.thumbnail_mode} options={settings?.thumbnail_modes} onChange={(value) => select("thumbnail_mode", value)} />
           <SettingSelect label="Library layout" value={settings?.output_layout} options={settings?.output_layouts} onChange={(value) => select("output_layout", value)} />
           <SettingSelect label="Metadata" value={settings?.metadata_mode} options={settings?.metadata_modes} onChange={(value) => select("metadata_mode", value)} />

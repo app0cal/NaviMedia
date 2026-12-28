@@ -210,6 +210,10 @@ class PlaylistItemResponse(BaseModel):
     url: str
     title: str
     artist: str
+    album: str | None = None
+    thumbnail: str | None = None
+    attempts: int = 0
+    retryable: bool = False
     position: int
     active: bool
     download_status: str
@@ -416,23 +420,54 @@ def create_app(config: Config | None = None) -> FastAPI:
             accepted=accepted,
         )
 
+    @app.get("/api/settings/artwork")
+    def default_artwork():
+        path = cfg.resolved_default_thumbnail_path
+        try:
+            with path.open("rb") as stream:
+                header = stream.read(8)
+        except OSError:
+            raise HTTPException(404, "Artwork unavailable") from None
+        if header.startswith(b"\xff\xd8\xff"):
+            mime = "image/jpeg"
+        elif header == b"\x89PNG\r\n\x1a\n":
+            mime = "image/png"
+        else:
+            raise HTTPException(404, "Artwork unavailable")
+        return FileResponse(
+            path,
+            media_type=mime,
+            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+        )
+
     @app.get("/api/jobs/{job_id}/items")
-    def run_items(job_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    def run_items(
+        job_id: int,
+        q: str = "",
+        status: str = "",
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+    ):
         db = Database(cfg.db_path)
         try:
             run = db.latest_run(job_id)
             if not run:
                 raise HTTPException(404, "Playlist run not found")
-            rows = db.conn.execute(
-                """SELECT i.*, CASE WHEN i.status='pending' THEN j.status ELSE i.status END AS display_status FROM playlist_run_items i
-                LEFT JOIN jobs j ON i.child_job_id=j.id WHERE i.run_id=?
-                ORDER BY i.position,i.id LIMIT ? OFFSET ?""",
-                (run["id"], limit, offset),
+            rows, total = db.item_page(
+                """SELECT i.id,i.run_id,i.child_job_id,i.media_item_id,i.position,i.title,i.status,
+                i.error,i.skip_reason,i.attempts,1 AS active,
+                coalesce(i.artist,m.artist) AS artist,coalesce(i.url,m.normalized_url) AS url,
+                coalesce(i.album,m.album) AS album,coalesce(i.thumbnail,m.thumbnail) AS thumbnail,
+                CASE WHEN i.attempts=j.attempts THEN j.last_warning END AS warning,
+                CASE WHEN i.status='pending' THEN j.status ELSE i.status END AS display_status
+                FROM playlist_run_items i LEFT JOIN media_items m ON m.id=i.media_item_id LEFT JOIN jobs j ON i.child_job_id=j.id WHERE i.run_id=?""",
+                run["id"],
+                q,
+                status,
+                limit,
+                offset,
             )
-            return {
-                "items": [dict(r) for r in rows],
-                "total": sum(run[k] for k in run.keys() if k.endswith("_count")),
-            }
+            return {"items": [dict(r) for r in rows], "total": total}
         finally:
             db.close()
 
@@ -543,6 +578,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     )
     def playlist_items(
         playlist_id: int,
+        q: str = "",
+        status: str = "",
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
     ) -> PlaylistItemsResponse:
@@ -550,7 +587,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         db = Database(cfg.db_path)
         try:
             try:
-                items, total = db.list_playlist_items(playlist_id, limit=limit, offset=offset)
+                items, total = db.list_playlist_items(
+                    playlist_id, limit=limit, offset=offset, q=q, status=status
+                )
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
         finally:
@@ -708,6 +747,10 @@ def _playlist_item_response(item: PlaylistItem) -> PlaylistItemResponse:
         url=item.url,
         title=item.title,
         artist=item.artist,
+        album=item.album,
+        thumbnail=item.thumbnail,
+        attempts=item.attempts,
+        retryable=item.retryable,
         position=item.position,
         active=item.active,
         download_status=item.download_status,

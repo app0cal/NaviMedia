@@ -846,7 +846,4 @@ td {
 
 .status.processing { color: #398ad6; }
 .status.partial { color: #cd8214; }
-.run-entry { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; padding: .6rem; white-space: normal; overflow-wrap: anywhere; }
-.run-entry strong { flex: 1 1 14rem; }
-.run-entry a { color: inherit; text-decoration: underline; }
 td progress { display: block; width: 8rem; margin-top: .4rem; }

@@ -240,8 +240,8 @@ def _expand_youtube(db, job, playlist, errors, warning):
                     db.enqueue_work(child.id)
             db.conn.execute(
                 """INSERT INTO playlist_run_items
-                (run_id,media_item_id,child_job_id,position,title,status,skip_reason)
-                VALUES (?,?,?,?,?,?,?)""",
+                (run_id,media_item_id,child_job_id,position,title,status,skip_reason,artist,album,thumbnail,url)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run,
                     item.id,
@@ -250,6 +250,10 @@ def _expand_youtube(db, job, playlist, errors, warning):
                     item.title,
                     status,
                     reason,
+                    item.artist,
+                    item.album,
+                    item.thumbnail,
+                    item.url,
                 ),
             )
         db.conn.executemany(

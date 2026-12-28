@@ -566,3 +566,36 @@ def test_clear_history_endpoint_rejects_running_job(tmp_path):
 
     assert response.status_code == 409
     assert response.json() == {"detail": "cannot clear history while a job is running"}
+
+
+def test_dashboard_placeholder(tmp_path):
+    cfg = config(tmp_path)
+    client = TestClient(create_app(cfg))
+    path = cfg.resolved_default_thumbnail_path
+    path.parent.mkdir(exist_ok=True)
+    assert client.get("/api/settings/artwork").status_code == 404
+    path.write_bytes(b"<html>")
+    assert client.get("/api/settings/artwork").status_code == 404
+    path.write_bytes(b"\xff\xd8\xfftest")
+    response = client.get("/api/settings/artwork")
+    assert response.content == path.read_bytes()
+    assert response.headers["content-type"] == "image/jpeg"
+
+
+def test_playlist_search_before_paging(tmp_path):
+    from media_dl.playlist import PlaylistEntry
+    cfg = config(tmp_path)
+    db = Database(cfg.db_path)
+    url = "https://youtube.com/playlist?list=PL123"
+    job, _ = db.add_job(Source.YOUTUBE, url, url)
+    playlist = db.ensure_playlist(job)
+    entries = [PlaylistEntry(Source.YOUTUBE, str(i), f"https://www.youtube.com/watch?v={i}",
+                  f"Song {i}", "Artist", i, album="Rare" if i > 498 else None) for i in range(1,501)]
+    db.reconcile_playlist_items(playlist.id, entries)
+    db.reconcile_playlist_items(playlist.id, entries[:-1])
+    db.close()
+    client = TestClient(create_app(cfg))
+    endpoint = f"/api/playlists/{playlist.id}/items"
+    result = client.get(endpoint+"?q=rare&status=removed&limit=1").json()
+    assert result["total"] == 1
+    assert result["items"][0]["title"] == "Song 500"
