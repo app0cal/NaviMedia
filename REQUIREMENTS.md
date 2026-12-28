@@ -42,8 +42,8 @@ phase before starting the next one.
 - [x] Add playlist identity and inventory state to job responses.
 - [x] Add an expandable item list to playlist job rows with title, artist, position,
       membership state, download state, and errors.
-- [x] For single-job downloads, show the truthful overall batch result rather than
-      claiming exact per-item success.
+- [x] Keep YouTube parents processing until all items finish. Report downloaded, failed and skipped counts.
+- [x] Allow failed-item retries and retain redacted download diagnostics.
 
 ### Phase 1 verification
 
@@ -78,8 +78,7 @@ phase before starting the next one.
       incompatible with Queue only, weekly by default, and queues the initial inventory.
 - [x] Support daily, weekly, 30-day monthly, and custom whole-hour/day intervals from
       one hour through 365 days. Store schedule timestamps in UTC.
-- [x] Always use item-level jobs for tracked playlists, regardless of the global
-      playlist handling setting.
+- [x] Always expand YouTube playlists and tracked Spotify playlists into item-level jobs.
 - [x] On each check, queue newly discovered and failed items while skipping successful
       items.
 - [x] Calculate the next run from check completion. Run now resets that baseline.

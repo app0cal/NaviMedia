@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import subprocess
 import time
 from dataclasses import dataclass
@@ -10,17 +11,17 @@ from pathlib import Path
 
 from media_dl.config import Config
 from media_dl.db import Job
+from media_dl.download_logs import record, redact
 from media_dl.download_plan import (
     DEFAULT_METADATA_MODE,
     DEFAULT_OUTPUT_LAYOUT,
-    DEFAULT_PLAYLIST_MODE,
     DownloadPlan,
     DownloadSettings,
     plan_download,
 )
 from media_dl.metadata import clean_new_audio_metadata
+from media_dl.playlist import is_youtube_playlist_url
 from media_dl.urltools import Source
-
 
 AUDIO_SUFFIXES = {".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav"}
 IMAGE_MIME_BY_SUFFIX = {
@@ -36,6 +37,7 @@ class DownloadResult:
 
     output_path: Path
     warning: str | None = None
+    skip_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -46,7 +48,6 @@ class _ConfigSettings:
     thumbnail_mode: str
     output_layout: str = DEFAULT_OUTPUT_LAYOUT
     metadata_mode: str = DEFAULT_METADATA_MODE
-    playlist_mode: str = DEFAULT_PLAYLIST_MODE
 
 
 class Downloader:
@@ -74,33 +75,65 @@ class Downloader:
 
     def run(self, job: Job) -> DownloadResult:
         """Run the configured downloader and post-process newly created audio files."""
+        if is_youtube_playlist_url(job.normalized_url):
+            raise RuntimeError("YouTube playlists require inventory expansion")
         plan = plan_download(self.config, job, self.settings)
         command = self.command_for_plan(plan)
-        started_at = time.time()
-        completed = subprocess.run(
-            command,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        warning = _warning_from_output(completed.stdout)
-        if completed.returncode != 0:
-            if warning and _finished_playlist(completed.stdout):
-                output_root = plan.output_layout.output_root
-                new_audio_files = _new_audio_files(output_root, started_at)
-                return DownloadResult(
-                    output_path=output_root,
-                    warning=_combine_warnings(
-                        warning,
-                        self._apply_default_thumbnail(new_audio_files, plan.thumbnail_mode),
-                        clean_new_audio_metadata(new_audio_files, plan.metadata_policy),
-                    ),
-                )
-            raise RuntimeError(completed.stdout.strip() or f"command failed: {command[0]}")
+        if job.playlist_title and job.playlist_position:
+            import re
 
+            title = re.sub(r"[/\\\x00-\x1f]", "_", job.playlist_title).strip(". ") or "Playlist"
+            index = command.index("--output") + 1
+            command[index] = (
+                command[index]
+                .replace("%(playlist,uploader)s", title.replace("%", "%%"))
+                .replace("%(playlist_index&{} - |)s", f"{job.playlist_position} - ")
+            )
+        started_at = time.time()
+        try:
+            completed = subprocess.run(
+                command,
+                check=False,
+                text=True,
+                errors="replace",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as exc:
+            record(self.config, job, str(exc))
+            raise
+        record(self.config, job, completed.stdout)
+        output = redact(completed.stdout)
+        warning = _warning_from_output(output)
         output_root = plan.output_layout.output_root
-        new_audio_files = _new_audio_files(output_root, started_at)
+        if completed.returncode or (job.source == Source.YOUTUBE and warning):
+            raise RuntimeError(output.strip()[-1500:] or f"command failed: {command[0]}")
+        if job.source == Source.YOUTUBE:
+            lines = completed.stdout.splitlines()
+            if any("has already been recorded in the archive" in line for line in lines):
+                return DownloadResult(output_root, skip_reason="Archive skip")
+            files = [
+                Path(json.loads(line.removeprefix("NAVI_AUDIO=")))
+                for line in lines
+                if line.startswith("NAVI_AUDIO=")
+            ]
+            if (
+                len(files) != 1
+                or not files[0].is_file()
+                or not files[0].stat().st_size
+                or (
+                    files[0].suffix.lower() not in AUDIO_SUFFIXES
+                    or not files[0].resolve().is_relative_to(self.config.music_root.resolve())
+                )
+            ):
+                raise RuntimeError("No verified audio output")
+            if any(
+                "has already been downloaded" in line and str(files[0]) in line for line in lines
+            ):
+                return DownloadResult(output_root, skip_reason="Already downloaded")
+            new_audio_files = files
+        else:
+            new_audio_files = _new_audio_files(output_root, started_at)
         return DownloadResult(
             output_path=output_root,
             warning=_combine_warnings(
@@ -123,8 +156,11 @@ class Downloader:
         """Build the yt-dlp command for a YouTube download plan."""
         command = [
             self.config.yt_dlp_bin,
-            "--ignore-errors",
-            "--yes-playlist",
+            "--no-playlist",
+            "--no-simulate",
+            "--print",
+            "after_move:NAVI_AUDIO=%(filepath)j",
+            "--no-quiet",
             "--extract-audio",
             "--audio-format",
             plan.audio_format,
@@ -143,11 +179,11 @@ class Downloader:
             )
         command.extend(
             [
-            "--paths",
-            f"temp:{self.config.tmp_dir}",
-            "--output",
-            plan.output_layout.output_template,
-            plan.url,
+                "--paths",
+                f"temp:{self.config.tmp_dir}",
+                "--output",
+                plan.output_layout.output_template,
+                plan.url,
             ]
         )
         return command
@@ -246,14 +282,6 @@ def _warning_from_output(output: str) -> str | None:
     first = errors[0]
     suffix = f" First error: {first}" if first else ""
     return f"Some playlist items failed.{suffix}"
-
-
-def _finished_playlist(output: str) -> bool:
-    """Return whether yt-dlp reported that playlist processing finished."""
-    return any(
-        line.strip().startswith("[download] Finished downloading playlist:")
-        for line in output.splitlines()
-    )
 
 
 def _combine_warnings(*warnings: str | None) -> str | None:

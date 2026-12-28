@@ -10,10 +10,8 @@ from media_dl.config import Config
 from media_dl.download_plan import (
     ALLOWED_METADATA_MODES,
     ALLOWED_OUTPUT_LAYOUTS,
-    ALLOWED_PLAYLIST_MODES,
     DEFAULT_METADATA_MODE,
     DEFAULT_OUTPUT_LAYOUT,
-    PLAYLIST_MODE_SINGLE_JOB,
 )
 
 
@@ -21,7 +19,6 @@ ALLOWED_AUDIO_FORMATS: tuple[str, ...] = ("m4a", "mp3", "flac", "opus", "wav")
 ALLOWED_THUMBNAIL_MODES: tuple[str, ...] = ("source", "default", "none")
 DEFAULT_AUDIO_FORMAT = "m4a"
 DEFAULT_THUMBNAIL_MODE = "source"
-DEFAULT_PLAYLIST_MODE = PLAYLIST_MODE_SINGLE_JOB
 SETTINGS_FILENAME = "runtime-settings.json"
 
 
@@ -33,7 +30,6 @@ class RuntimeSettings:
     thumbnail_mode: str
     output_layout: str
     metadata_mode: str
-    playlist_mode: str
 
 
 def runtime_settings_path(config: Config) -> Path:
@@ -48,18 +44,18 @@ def load_runtime_settings(config: Config) -> RuntimeSettings:
     persisted = _read_persisted_settings(path)
 
     audio_format = persisted.get("audio_format") or (
-        config.audio_format if config.audio_format in ALLOWED_AUDIO_FORMATS else DEFAULT_AUDIO_FORMAT
+        config.audio_format
+        if config.audio_format in ALLOWED_AUDIO_FORMATS
+        else DEFAULT_AUDIO_FORMAT
     )
     thumbnail_mode = persisted.get("thumbnail_mode") or DEFAULT_THUMBNAIL_MODE
     output_layout = persisted.get("output_layout") or DEFAULT_OUTPUT_LAYOUT
     metadata_mode = persisted.get("metadata_mode") or DEFAULT_METADATA_MODE
-    playlist_mode = persisted.get("playlist_mode") or DEFAULT_PLAYLIST_MODE
     return RuntimeSettings(
         audio_format=audio_format,
         thumbnail_mode=thumbnail_mode,
         output_layout=output_layout,
         metadata_mode=metadata_mode,
-        playlist_mode=playlist_mode,
     )
 
 
@@ -69,7 +65,6 @@ def save_runtime_settings(
     thumbnail_mode: str = DEFAULT_THUMBNAIL_MODE,
     output_layout: str = DEFAULT_OUTPUT_LAYOUT,
     metadata_mode: str = DEFAULT_METADATA_MODE,
-    playlist_mode: str = DEFAULT_PLAYLIST_MODE,
 ) -> RuntimeSettings:
     """Validate and persist all runtime settings atomically as JSON text."""
     if audio_format not in ALLOWED_AUDIO_FORMATS:
@@ -80,8 +75,6 @@ def save_runtime_settings(
         raise ValueError(f"unsupported output layout: {output_layout}")
     if metadata_mode not in ALLOWED_METADATA_MODES:
         raise ValueError(f"unsupported metadata mode: {metadata_mode}")
-    if playlist_mode not in ALLOWED_PLAYLIST_MODES:
-        raise ValueError(f"unsupported playlist mode: {playlist_mode}")
 
     config.ensure_dirs()
     path = runtime_settings_path(config)
@@ -91,7 +84,6 @@ def save_runtime_settings(
                 "audio_format": audio_format,
                 "metadata_mode": metadata_mode,
                 "output_layout": output_layout,
-                "playlist_mode": playlist_mode,
                 "thumbnail_mode": thumbnail_mode,
             },
             indent=2,
@@ -105,7 +97,6 @@ def save_runtime_settings(
         thumbnail_mode=thumbnail_mode,
         output_layout=output_layout,
         metadata_mode=metadata_mode,
-        playlist_mode=playlist_mode,
     )
 
 
@@ -135,9 +126,5 @@ def _read_persisted_settings(path: Path) -> dict[str, str]:
     metadata_mode = raw.get("metadata_mode")
     if isinstance(metadata_mode, str) and metadata_mode in ALLOWED_METADATA_MODES:
         settings["metadata_mode"] = metadata_mode
-
-    playlist_mode = raw.get("playlist_mode")
-    if isinstance(playlist_mode, str) and playlist_mode in ALLOWED_PLAYLIST_MODES:
-        settings["playlist_mode"] = playlist_mode
 
     return settings

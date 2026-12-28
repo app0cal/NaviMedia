@@ -53,7 +53,7 @@ def test_runtime_endpoint(tmp_path):
     assert data["thumbnail_mode"] == "source"
     assert data["output_layout"] == "artist_album_folders"
     assert data["metadata_mode"] == "navidrome_clean"
-    assert data["playlist_mode"] == "single_job"
+    assert "playlist_mode" not in data
 
 
 def test_settings_endpoint_defaults_and_lists_allowed_formats(tmp_path):
@@ -72,8 +72,6 @@ def test_settings_endpoint_defaults_and_lists_allowed_formats(tmp_path):
         "output_layouts": ["source_folders", "creator_folders", "artist_album_folders"],
         "metadata_mode": "navidrome_clean",
         "metadata_modes": ["source", "navidrome_clean"],
-        "playlist_mode": "single_job",
-        "playlist_modes": ["single_job", "expand_items"],
         "default_thumbnail_path": str(config(tmp_path).resolved_default_thumbnail_path),
     }
 
@@ -98,8 +96,6 @@ def test_settings_endpoint_persists_audio_format(tmp_path):
         "output_layouts": ["source_folders", "creator_folders", "artist_album_folders"],
         "metadata_mode": "navidrome_clean",
         "metadata_modes": ["source", "navidrome_clean"],
-        "playlist_mode": "single_job",
-        "playlist_modes": ["single_job", "expand_items"],
         "default_thumbnail_path": str(cfg.resolved_default_thumbnail_path),
     }
     assert client.get("/api/runtime").json()["audio_format"] == "mp3"
@@ -110,7 +106,7 @@ def test_settings_endpoint_persists_audio_format(tmp_path):
 
 
 def test_settings_endpoint_persists_download_policy_fields(tmp_path):
-    """Verify layout, metadata, and playlist policy settings persist."""
+    """Verify layout and metadata persist while legacy playlist mode is ignored."""
     cfg = config(tmp_path)
     client = TestClient(create_app(cfg))
 
@@ -121,7 +117,7 @@ def test_settings_endpoint_persists_download_policy_fields(tmp_path):
             "thumbnail_mode": "none",
             "output_layout": "artist_album_folders",
             "metadata_mode": "navidrome_clean",
-            "playlist_mode": "expand_items",
+            "playlist_mode": "single_job",
         },
     )
 
@@ -129,11 +125,11 @@ def test_settings_endpoint_persists_download_policy_fields(tmp_path):
     data = response.json()
     assert data["output_layout"] == "artist_album_folders"
     assert data["metadata_mode"] == "navidrome_clean"
-    assert data["playlist_mode"] == "expand_items"
+    assert "playlist_mode" not in data
     runtime = client.get("/api/runtime").json()
     assert runtime["output_layout"] == "artist_album_folders"
     assert runtime["metadata_mode"] == "navidrome_clean"
-    assert runtime["playlist_mode"] == "expand_items"
+    assert "playlist_mode" not in runtime
 
 
 def test_settings_endpoint_rejects_unsupported_audio_format(tmp_path):

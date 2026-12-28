@@ -39,8 +39,6 @@ class FakeClient:
             "output_layouts": ["navidrome", "source"],
             "metadata_mode": "navidrome_clean",
             "metadata_modes": ["source", "navidrome_clean"],
-            "playlist_mode": "single_job",
-            "playlist_modes": ["single_job", "expand_items"],
             "default_thumbnail_path": "/config/default.jpg",
         }
 
@@ -123,7 +121,6 @@ def test_settings_output_lists_current_values_and_options(tmp_path, monkeypatch,
     captured = capsys.readouterr()
     assert exit_code == 0
     assert "Audio Format: {m4a} options: mp3, flac, opus, wav" in captured.out
-    assert "Playlist Handling: {single_job} options: expand_items" in captured.out
 
 
 def test_set_format_alias_merges_existing_settings(tmp_path, monkeypatch, capsys):
@@ -142,7 +139,6 @@ def test_set_format_alias_merges_existing_settings(tmp_path, monkeypatch, capsys
         "thumbnail_mode": "source",
         "output_layout": "navidrome",
         "metadata_mode": "navidrome_clean",
-        "playlist_mode": "single_job",
     }
 
 

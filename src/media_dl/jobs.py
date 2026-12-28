@@ -93,7 +93,7 @@ def add_url(
 
     processed = None
     if not queue_only and job.status in {"queued", "retry"}:
-        processed = process_job(config, job.id)
+        processed = process_submission(config, job.id)
     return AddJobResult(job=job, created=created, processed=processed)
 
 
@@ -102,13 +102,16 @@ def retry_job(config: Config, job_id: int, queue_only: bool = False) -> JobActio
     config.ensure_dirs()
     db = Database(config.db_path)
     try:
-        job = db.retry(job_id)
+        with db.atomic():
+            if db.get_job(job_id).status in {"processing", "running"}:
+                raise ValueError("Job is active")
+            job = db.retry(job_id)
     finally:
         db.close()
 
     processed = None
     if not queue_only:
-        processed = process_job(config, job.id)
+        processed = process_submission(config, job.id)
     return JobActionResult(job=job, processed=processed)
 
 
@@ -117,21 +120,28 @@ def skip_job(config: Config, job_id: int, reason: str) -> Job:
     config.ensure_dirs()
     db = Database(config.db_path)
     try:
-        return db.skip(job_id, reason)
+        with db.atomic():
+            if db.get_job(job_id).status in {"processing", "running"}:
+                raise ValueError("Job is active")
+            return db.skip(job_id, reason)
     finally:
         db.close()
 
 
-def list_recent_jobs(config: Config, limit: int = 25, offset: int = 0) -> JobListResult:
+def list_recent_jobs(
+    config: Config, limit: int = 25, offset: int = 0, top_level_only: bool = False
+) -> JobListResult:
     """Return a bounded newest-first page of job history."""
     config.ensure_dirs()
     db = Database(config.db_path)
     try:
         return JobListResult(
-            jobs=db.list_jobs(limit=limit, offset=offset),
+            jobs=db.list_jobs(limit=limit, offset=offset, top_level_only=top_level_only),
             limit=limit,
             offset=offset,
-            total=db.count_jobs(),
+            total=db.conn.execute("SELECT COUNT(*) FROM jobs WHERE parent_id IS NULL").fetchone()[0]
+            if top_level_only
+            else db.count_jobs(),
         )
     finally:
         db.close()
@@ -157,12 +167,17 @@ def clear_history(config: Config) -> ClearHistoryResult:
     config.ensure_dirs()
     db = Database(config.db_path)
     try:
-        if db.count_jobs(statuses=["running"]) > 0:
+        if db.count_jobs(statuses=["running", "processing"]) > 0:
             raise ClearHistoryBlockedError()
         deleted_jobs = db.clear_jobs()
     finally:
         db.close()
 
+    import shutil
+
+    logs = config.state_dir / "logs" / "jobs"
+    if logs.exists():
+        shutil.rmtree(logs)
     archive_deleted = False
     try:
         config.yt_archive_path.unlink()
@@ -174,3 +189,22 @@ def clear_history(config: Config) -> ClearHistoryResult:
         deleted_jobs=deleted_jobs,
         archive_deleted=archive_deleted,
     )
+
+
+def process_submission(config: Config, job_id: int) -> Job:
+    """Drain only this submission's children for synchronous CLI callers."""
+    processed = process_job(config, job_id)
+    if processed.status != "processing" or not processed.progress:
+        return processed
+    db = Database(config.db_path)
+    try:
+        rows = db.conn.execute(
+            """SELECT child_job_id FROM playlist_run_items
+            WHERE run_id=? AND status='pending' ORDER BY position""",
+            (processed.progress["id"],),
+        ).fetchall()
+        for row in rows:
+            process_job(config, row[0])
+        return db.get_job(job_id)
+    finally:
+        db.close()

@@ -431,3 +431,16 @@ def test_persistent_work_dedupes_and_recovers(tmp_path):
     assert recovered.id == work.id
     db.finish_work(recovered.id)
     db.close()
+
+
+def test_inventory_warning_migration(tmp_path):
+    path=tmp_path/"history.sqlite"
+    db=Database(path)
+    with db.conn:
+        db.conn.execute("ALTER TABLE playlist_runs DROP COLUMN inventory_warning")
+        db.conn.execute("INSERT INTO playlist_runs(parent_job_id,status) VALUES (1,'complete')")
+    db.close()
+    db=Database(path)
+    assert db.latest_run(1)["inventory_warning"] is None
+    assert db.latest_run(1)["status"]=="complete"
+    db.close()

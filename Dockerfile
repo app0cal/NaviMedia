@@ -1,6 +1,6 @@
-FROM denoland/deno:bin-2.3.0 AS deno
+FROM docker.io/denoland/deno:bin-2.3.0 AS deno
 
-FROM node:22-slim AS web
+FROM docker.io/library/node:22-slim AS web
 
 WORKDIR /web
 COPY web/package*.json ./
@@ -8,7 +8,7 @@ RUN npm install
 COPY web ./
 RUN npm run build
 
-FROM python:3.12-slim
+FROM docker.io/library/python:3.12-slim
 
 COPY --from=deno /deno /usr/local/bin/deno
 
@@ -25,7 +25,10 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY --from=web /web/dist ./src/media_dl/static
-RUN pip install --no-cache-dir .
+# Keep the service FastAPI pin independent of spotDL’s API dependencies.
+RUN python -m venv /opt/navimedia && /opt/navimedia/bin/pip install --no-cache-dir . \
+    && /opt/navimedia/bin/pip check && pip check
+ENV PATH="/opt/navimedia/bin:${PATH}"
 
 ENV MUSIC_ROOT=/music \
     STATE_DIR=/state \

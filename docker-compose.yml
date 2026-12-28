@@ -17,8 +17,8 @@ services:
     ports:
       - "127.0.0.1:${SERVICE_PORT:-8765}:${SERVICE_PORT:-8765}"
     volumes:
-      - ${NAVIDROME_MUSIC_ROOT:-./music}:/music
-      - ${MEDIA_DL_STATE:-./state}:/state
-      - ${MEDIA_DL_QUEUE:-./queue}:/queue
-      - ${MEDIA_DL_DOWNLOADS:-./downloads}:/downloads
-      - ${NAVIMEDIA_CONFIG:-./config}:/config
+      - ${NAVIDROME_MUSIC_ROOT:-./music}:/music:z
+      - ${MEDIA_DL_STATE:-./state}:/state:z
+      - ${MEDIA_DL_QUEUE:-./queue}:/queue:z
+      - ${MEDIA_DL_DOWNLOADS:-./downloads}:/downloads:z
+      - ${NAVIMEDIA_CONFIG:-./config}:/config:z

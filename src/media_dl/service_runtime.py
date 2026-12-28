@@ -82,6 +82,13 @@ class ServiceRuntime:
         try:
             playlist = db.get_playlist(playlist_id)
             job_id = self._prepare_playlist_job(db, playlist)
+            if db.get_job(job_id).status == "processing":
+                db.conn.execute(
+                    "UPDATE playlists SET next_check_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (playlist_id,),
+                )
+                db.conn.commit()
+                return job_id, False
             accepted = db.enqueue_work(job_id)
         finally:
             db.close()
@@ -97,7 +104,8 @@ class ServiceRuntime:
             try:
                 for playlist in db.due_playlists():
                     job_id = self._prepare_playlist_job(db, playlist)
-                    db.enqueue_work(job_id)
+                    if db.get_job(job_id).status != "processing":
+                        db.enqueue_work(job_id)
                 work = db.claim_work()
             finally:
                 db.close()
@@ -151,6 +159,6 @@ class ServiceRuntime:
             else:
                 job = existing
             db.attach_playlist_job(playlist.id, job.id)
-        if job.status not in {"queued", "retry", "running"}:
+        if job.status not in {"queued", "retry", "running", "processing"}:
             job = db.retry(job.id)
         return job.id

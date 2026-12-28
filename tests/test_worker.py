@@ -181,7 +181,7 @@ def test_process_job_expands_youtube_playlist(tmp_path, monkeypatch):
         queue_dir=tmp_path / "queue",
         download_dir=tmp_path / "downloads",
     )
-    save_runtime_settings(cfg, "m4a", playlist_mode="expand_items")
+    save_runtime_settings(cfg, "m4a")
     db = Database(cfg.db_path)
     parent, _ = db.add_job(
         Source.YOUTUBE,
@@ -207,12 +207,12 @@ def test_process_job_expands_youtube_playlist(tmp_path, monkeypatch):
     jobs = db.list_jobs(limit=10)
     db.close()
 
-    assert processed.status == "complete"
+    assert processed.status == "processing"
     assert processed.child_count == 3
     assert processed.child_created_count == 2
     assert processed.child_duplicate_count == 0
     assert processed.child_error_count == 1
-    assert processed.last_warning == "Expanded playlist: 2 queued, 0 duplicates, 1 errors."
+    assert "2 pending" in processed.last_warning
     children = [job for job in jobs if job.parent_id == parent.id]
     assert [job.normalized_url for job in children] == [
         "https://www.youtube.com/watch?v=def",
@@ -228,7 +228,7 @@ def test_process_job_counts_duplicate_playlist_children(tmp_path, monkeypatch):
         queue_dir=tmp_path / "queue",
         download_dir=tmp_path / "downloads",
     )
-    save_runtime_settings(cfg, "m4a", playlist_mode="expand_items")
+    save_runtime_settings(cfg, "m4a")
     db = Database(cfg.db_path)
     db.add_job(
         Source.YOUTUBE,
@@ -273,7 +273,7 @@ def test_process_job_marks_playlist_extraction_failure_failed(tmp_path, monkeypa
         queue_dir=tmp_path / "queue",
         download_dir=tmp_path / "downloads",
     )
-    save_runtime_settings(cfg, "m4a", playlist_mode="expand_items")
+    save_runtime_settings(cfg, "m4a")
     db = Database(cfg.db_path)
     parent, _ = db.add_job(
         Source.YOUTUBE,
@@ -303,7 +303,7 @@ def test_process_job_does_not_expand_youtube_video(tmp_path, monkeypatch):
         queue_dir=tmp_path / "queue",
         download_dir=tmp_path / "downloads",
     )
-    save_runtime_settings(cfg, "m4a", playlist_mode="expand_items")
+    save_runtime_settings(cfg, "m4a")
     db = Database(cfg.db_path)
     job, _ = db.add_job(
         Source.YOUTUBE,
@@ -332,7 +332,7 @@ def test_spotify_playlist_expand_mode_falls_back_to_download(tmp_path, monkeypat
         queue_dir=tmp_path / "queue",
         download_dir=tmp_path / "downloads",
     )
-    save_runtime_settings(cfg, "m4a", playlist_mode="expand_items")
+    save_runtime_settings(cfg, "m4a")
     db = Database(cfg.db_path)
     job, _ = db.add_job(
         Source.SPOTIFY,
@@ -361,7 +361,7 @@ def test_run_once_counts_parent_expansion_as_one_job(tmp_path, monkeypatch):
         queue_dir=tmp_path / "queue",
         download_dir=tmp_path / "downloads",
     )
-    save_runtime_settings(cfg, "m4a", playlist_mode="expand_items")
+    save_runtime_settings(cfg, "m4a")
     db = Database(cfg.db_path)
     db.add_job(
         Source.YOUTUBE,
@@ -436,7 +436,7 @@ def test_tracked_playlist_queues_canonical_item_downloads(tmp_path, monkeypatch)
     ).fetchone()["total"]
     scheduled = db.get_playlist(playlist.id)
     db.close()
-    assert processed.status == "complete"
+    assert processed.status == "processing"
     assert len(children) == 1
     assert children[0].media_item_id == items[0].id
     assert total == 1

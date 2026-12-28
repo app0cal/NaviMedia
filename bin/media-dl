@@ -32,22 +32,18 @@ SETTING_ALIASES = {
     "output_layout": "output_layout",
     "metadata": "metadata_mode",
     "metadata_mode": "metadata_mode",
-    "playlist": "playlist_mode",
-    "playlist_mode": "playlist_mode",
 }
 SETTING_LABELS = {
     "audio_format": "Audio Format",
     "thumbnail_mode": "Thumbnail Mode",
     "output_layout": "Library Layout",
     "metadata_mode": "Metadata Mode",
-    "playlist_mode": "Playlist Handling",
 }
 SETTING_OPTIONS = {
     "audio_format": "audio_formats",
     "thumbnail_mode": "thumbnail_modes",
     "output_layout": "output_layouts",
     "metadata_mode": "metadata_modes",
-    "playlist_mode": "playlist_modes",
 }
 
 
@@ -198,6 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("import-queue", help="import queue files")
 
+    sub.add_parser("retry-failed", help="retry failed playlist downloads").add_argument("job_id",type=int)
     retry = sub.add_parser("retry", help="retry a failed job")
     retry.add_argument("job_id", type=int)
     retry.add_argument("--queue-only", action="store_true")
@@ -241,6 +238,10 @@ def run_api_command(ctx: Context, args: argparse.Namespace) -> int:
             f"imported {result['imported']} job(s), "
             f"{result['duplicates']} duplicate(s), {result['errors']} error(s)"
         )
+        return 0
+    if args.command == "retry-failed":
+        job = client.request("POST",f"/api/jobs/{args.job_id}/retry-failed")
+        print(f"Playlist {job['id']}: {job['status']}")
         return 0
     if args.command == "retry":
         result = client.retry(args.job_id, args.queue_only)
@@ -332,6 +333,7 @@ def _shell_to_argv(name: str, rest: list[str]) -> list[str]:
         "run": "run",
         "import-queue": "import-queue",
         "retry": "retry",
+        "retry-failed": "retry-failed",
         "skip": "skip",
         "open": "open",
         "doctor": "doctor",
@@ -565,6 +567,8 @@ def _parent_child_label(job: dict[str, Any]) -> str:
 
 def _message_label(job: dict[str, Any]) -> str:
     """Return a compact warning or error marker."""
+    if job.get("playlist_run_id"):
+        return job.get("last_error") or job.get("last_warning") or "-"
     if job.get("last_error"):
         return "error"
     if job.get("last_warning"):

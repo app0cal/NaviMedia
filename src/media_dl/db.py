@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 from uuid import uuid4
 
+from media_dl.playlist_results import SCHEMA, aggregate, reconcile
 from media_dl.urltools import Source
 
 
@@ -36,6 +38,9 @@ class Job:
     playlist_id: int | None = None
     media_item_id: int | None = None
     job_kind: str = "download"
+    progress: dict | None = None
+    playlist_title: str | None = None
+    playlist_position: int | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +101,35 @@ class Database:
         self.conn = sqlite3.connect(self.path, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.migrate()
+        self.conn.executescript(SCHEMA)
+        if not self.conn.execute(
+            "SELECT 1 FROM pragma_table_info('playlist_runs') WHERE name='inventory_warning'"
+        ).fetchone():
+            with self.atomic():
+                if "inventory_warning" not in {
+                    row["name"] for row in self.conn.execute("PRAGMA table_info(playlist_runs)")
+                }:
+                    self.conn.execute("ALTER TABLE playlist_runs ADD COLUMN inventory_warning TEXT")
+
+    _nested = False
+
+    def _commit(self):
+        if not self._nested:
+            self.conn.commit()
+
+    @contextmanager
+    def atomic(self):
+        if self._nested:
+            yield
+            return
+        with self.conn:
+            self._nested = True
+            try:
+                if not self.conn.in_transaction:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                yield
+            finally:
+                self._nested = False
 
     def close(self) -> None:
         """Close the SQLite connection."""
@@ -113,10 +147,7 @@ class Database:
         table_sql = self.conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
         ).fetchone()["sql"]
-        columns = {
-            row["name"]
-            for row in self.conn.execute("PRAGMA table_info(jobs)").fetchall()
-        }
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(jobs)").fetchall()}
         needs_rebuild = (
             "normalized_url TEXT NOT NULL UNIQUE" in table_sql
             or "dedupe_key" not in columns
@@ -129,7 +160,7 @@ class Database:
             self._add_missing_columns(columns)
         self._create_indexes()
         self._create_feature_schema()
-        self.conn.commit()
+        self._commit()
 
     def _create_schema(self) -> None:
         """Create a new jobs table and indexes."""
@@ -165,7 +196,7 @@ class Database:
         )
         self._create_indexes()
         self._create_feature_schema()
-        self.conn.commit()
+        self._commit()
 
     def _create_indexes(self) -> None:
         """Create indexes used by dedupe, queue lookup, filtering, and parent links."""
@@ -382,9 +413,7 @@ class Database:
         now = _now()
         duplicate_of = self._first_job_id_for_url(normalized_url) if allow_duplicate else None
         dedupe_key = (
-            f"{normalized_url}#duplicate:{uuid4().hex}"
-            if allow_duplicate
-            else normalized_url
+            f"{normalized_url}#duplicate:{uuid4().hex}" if allow_duplicate else normalized_url
         )
         try:
             cur = self.conn.execute(
@@ -411,7 +440,7 @@ class Database:
                     now,
                 ),
             )
-            self.conn.commit()
+            self._commit()
             return self.get_job(cur.lastrowid), True
         except sqlite3.IntegrityError:
             if allow_duplicate:
@@ -426,15 +455,91 @@ class Database:
                 """,
                 (now, playlist_id, media_item_id, normalized_url),
             )
-            self.conn.commit()
+            self._commit()
             return self.get_by_dedupe_key(normalized_url), False
+
+    def latest_run(self, job_id):
+        return self.conn.execute(
+            "SELECT * FROM playlist_runs WHERE parent_job_id=? ORDER BY id DESC LIMIT 1", (job_id,)
+        ).fetchone()
+
+    def _job(self, row):
+        from dataclasses import replace
+
+        job = _row_to_job(row)
+        if job.job_kind == "playlist":
+            run = self.latest_run(job.id)
+            if run and job.status == run["status"]:
+                return replace(job, progress=dict(run))
+        if job.parent_id and job.source == Source.YOUTUBE:
+            context = self.conn.execute(
+                """SELECT p.title,i.position FROM playlist_run_items i
+                JOIN playlist_runs r ON r.id=i.run_id JOIN playlists p ON p.id=r.playlist_id
+                WHERE i.child_job_id=? AND r.parent_job_id=? ORDER BY i.id LIMIT 1""",
+                (job.id, job.parent_id),
+            ).fetchone()
+            if context:
+                return replace(job, playlist_title=context[0], playlist_position=context[1])
+        return job
+
+    def retry_failed(self, job_id, selected=None):
+        """Copy the last snapshot and reopen only selected failed downloads."""
+        with self.atomic():
+            job = self.get_job(job_id)
+            previous = self.latest_run(job_id)
+            if (
+                job.status not in {"partial", "failed"}
+                or not previous
+                or previous["status"] != job.status
+            ):
+                raise ValueError("No finished run with failed downloads")
+            run = self.conn.execute(
+                "INSERT INTO playlist_runs(parent_job_id,playlist_id,inventory_warning) VALUES (?,?,?)",
+                (job_id, job.playlist_id, previous["inventory_warning"]),
+            ).lastrowid
+            self.conn.execute(
+                """INSERT INTO playlist_run_items
+                (run_id,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts)
+                SELECT ?,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts
+                FROM playlist_run_items WHERE run_id=?""",
+                (run, previous["id"]),
+            )
+            ids = [
+                r[0]
+                for r in self.conn.execute(
+                    """SELECT child_job_id FROM playlist_run_items
+                WHERE run_id=? AND status='failed' AND child_job_id IS NOT NULL""",
+                    (run,),
+                )
+                if selected is None or selected == r[0]
+            ]
+            if not ids:
+                raise ValueError("No retryable downloads. Run a fresh playlist check.")
+            for child_id in ids:
+                child = self.get_job(child_id)
+                if child.status in {"failed", "skipped"}:
+                    self.retry(child_id)
+                if child.status not in {"running", "complete"}:
+                    self.enqueue_work(child_id)
+                self.conn.execute(
+                    """UPDATE playlist_run_items SET status=?,error=NULL,skip_reason=?,attempts=NULL
+                    WHERE run_id=? AND child_job_id=?""",
+                    (
+                        "skipped" if child.status == "complete" else "pending",
+                        "Already downloaded" if child.status == "complete" else None,
+                        run,
+                        child_id,
+                    ),
+                )
+            aggregate(self.conn, run)
+            return self.get_job(job_id)
 
     def get_job(self, job_id: int) -> Job:
         """Fetch one job by id or raise KeyError when absent."""
         row = self.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             raise KeyError(f"job {job_id} not found")
-        return _row_to_job(row)
+        return self._job(row)
 
     def get_by_normalized_url(self, normalized_url: str) -> Job:
         """Fetch the canonical job for a normalized URL."""
@@ -449,7 +554,7 @@ class Database:
         ).fetchone()
         if row is None:
             raise KeyError(f"url {normalized_url} not found")
-        return _row_to_job(row)
+        return self._job(row)
 
     def get_by_dedupe_key(self, dedupe_key: str) -> Job:
         """Fetch one job by its unique dedupe key."""
@@ -459,7 +564,7 @@ class Database:
         ).fetchone()
         if row is None:
             raise KeyError(f"dedupe key {dedupe_key} not found")
-        return _row_to_job(row)
+        return self._job(row)
 
     def _first_job_id_for_url(self, normalized_url: str) -> int | None:
         """Return the original job id for a URL so forced duplicates can reference it."""
@@ -490,19 +595,17 @@ class Database:
     def clear_jobs(self) -> int:
         """Delete job history while preserving active tracking definitions."""
         deleted = self.count_jobs()
-        with self.conn:
+        with self.atomic():
             self.conn.execute("DELETE FROM work_items")
+            self.conn.execute("DELETE FROM playlist_run_items")
+            self.conn.execute("DELETE FROM playlist_runs")
             self.conn.execute(
                 "DELETE FROM playlist_memberships WHERE playlist_id IN "
                 "(SELECT id FROM playlists WHERE tracked = 0)"
             )
             self.conn.execute("DELETE FROM playlists WHERE tracked = 0")
-            self.conn.execute(
-                "UPDATE playlists SET job_id = NULL WHERE tracked = 1"
-            )
-            self.conn.execute(
-                "UPDATE media_items SET download_job_id = NULL"
-            )
+            self.conn.execute("UPDATE playlists SET job_id = NULL WHERE tracked = 1")
+            self.conn.execute("UPDATE media_items SET download_job_id = NULL")
             self.conn.execute("DELETE FROM jobs")
             self.conn.execute("DELETE FROM sqlite_sequence WHERE name = 'jobs'")
             self.conn.execute(
@@ -518,6 +621,7 @@ class Database:
         statuses: Iterable[str] | None = None,
         limit: int = 50,
         offset: int = 0,
+        top_level_only: bool = False,
     ) -> list[Job]:
         """List jobs newest-first, optionally constrained to selected statuses."""
         if statuses:
@@ -534,10 +638,12 @@ class Database:
             ).fetchall()
         else:
             rows = self.conn.execute(
-                "SELECT * FROM jobs ORDER BY id DESC LIMIT ? OFFSET ?",
+                "SELECT * FROM jobs "
+                + ("WHERE parent_id IS NULL " if top_level_only else "")
+                + "ORDER BY id DESC LIMIT ? OFFSET ?",
                 (limit, offset),
             ).fetchall()
-        return [_row_to_job(row) for row in rows]
+        return [self._job(row) for row in rows]
 
     def next_queued(self) -> Job | None:
         """Return the oldest queued or retry job for manual processing."""
@@ -549,7 +655,7 @@ class Database:
             LIMIT 1
             """
         ).fetchone()
-        return _row_to_job(row) if row else None
+        return self._job(row) if row else None
 
     def mark_running(self, job_id: int) -> None:
         """Mark a job running and increment its attempt counter."""
@@ -565,9 +671,11 @@ class Database:
             """,
             (_now(), job_id),
         )
-        self.conn.commit()
+        self._commit()
 
-    def mark_complete(self, job_id: int, output_path: str | None, warning: str | None = None) -> None:
+    def mark_complete(
+        self, job_id: int, output_path: str | None, warning: str | None = None
+    ) -> None:
         """Mark a job complete with its output path and optional warning."""
         self.conn.execute(
             """
@@ -581,7 +689,7 @@ class Database:
             """,
             (_now(), output_path, warning[-4000:] if warning else None, job_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def mark_expanded(
         self,
@@ -617,7 +725,7 @@ class Database:
                 job_id,
             ),
         )
-        self.conn.commit()
+        self._commit()
 
     def mark_failed(self, job_id: int, error: str) -> None:
         """Mark a job failed with the final error text."""
@@ -632,7 +740,7 @@ class Database:
             """,
             (_now(), error[-4000:], job_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def retry(self, job_id: int) -> Job:
         """Move a job back to retry status and clear prior error/warning text."""
@@ -640,7 +748,7 @@ class Database:
             "UPDATE jobs SET status = 'retry', last_error = NULL, last_warning = NULL WHERE id = ?",
             (job_id,),
         )
-        self.conn.commit()
+        self._commit()
         return self.get_job(job_id)
 
     def skip(self, job_id: int, reason: str | None = None) -> Job:
@@ -656,7 +764,8 @@ class Database:
             """,
             (_now(), reason, job_id),
         )
-        self.conn.commit()
+        reconcile(self.conn, job_id)
+        self._commit()
         return self.get_job(job_id)
 
     def ensure_playlist(
@@ -711,7 +820,7 @@ class Database:
             """,
             (row["id"], job.id),
         )
-        self.conn.commit()
+        self._commit()
         return _row_to_playlist(row)
 
     def get_playlist(self, playlist_id: int) -> Playlist:
@@ -768,9 +877,7 @@ class Database:
         playlist = self.get_playlist(playlist_id)
         next_tracked = playlist.tracked if tracked is None else tracked
         next_paused = playlist.paused if paused is None else paused
-        next_interval = (
-            playlist.interval_seconds if interval_seconds is None else interval_seconds
-        )
+        next_interval = playlist.interval_seconds if interval_seconds is None else interval_seconds
         next_check = playlist.next_check_at
         if not next_tracked:
             next_paused = False
@@ -793,7 +900,7 @@ class Database:
                 playlist_id,
             ),
         )
-        self.conn.commit()
+        self._commit()
         return self.get_playlist(playlist_id)
 
     def mark_playlist_check_success(
@@ -830,7 +937,7 @@ class Database:
                 playlist_id,
             ),
         )
-        self.conn.commit()
+        self._commit()
         return self.get_playlist(playlist_id)
 
     def mark_playlist_check_failed(self, playlist_id: int, error: str) -> Playlist:
@@ -856,7 +963,7 @@ class Database:
                 playlist_id,
             ),
         )
-        self.conn.commit()
+        self._commit()
         return self.get_playlist(playlist_id)
 
     def due_playlists(self, now: str | None = None) -> list[Playlist]:
@@ -876,7 +983,7 @@ class Database:
 
     def attach_playlist_job(self, playlist_id: int, job_id: int) -> None:
         """Attach a recreated parent job to an existing playlist."""
-        with self.conn:
+        with self.atomic():
             self.conn.execute(
                 "UPDATE playlists SET job_id = ?, updated_at = ? WHERE id = ?",
                 (job_id, _now(), playlist_id),
@@ -890,7 +997,7 @@ class Database:
         """Replace current membership with one successfully extracted snapshot."""
         now = _now()
         entries = list(entries)
-        with self.conn:
+        with self.atomic():
             self.conn.execute(
                 "UPDATE playlist_memberships SET active = 0 WHERE playlist_id = ?",
                 (playlist_id,),
@@ -972,7 +1079,7 @@ class Database:
 
     def link_media_download_job(self, media_item_id: int, job_id: int) -> None:
         """Associate a canonical media item with its download job."""
-        with self.conn:
+        with self.atomic():
             self.conn.execute(
                 """
                 UPDATE media_items
@@ -1010,7 +1117,7 @@ class Database:
                 job.media_item_id,
             ),
         )
-        self.conn.commit()
+        self._commit()
 
     def active_playlist_items(self, playlist_id: int) -> list[PlaylistItem]:
         """Return all active items for scheduling child downloads."""
@@ -1035,14 +1142,14 @@ class Database:
                 "INSERT INTO work_items (job_id, status, created_at) VALUES (?, 'pending', ?)",
                 (job_id, _now()),
             )
-            self.conn.commit()
+            self._commit()
             return True
         except sqlite3.IntegrityError:
             return False
 
     def recover_work(self) -> int:
         """Return interrupted work to pending state after service restart."""
-        with self.conn:
+        with self.atomic():
             self.conn.execute(
                 """
                 UPDATE jobs
@@ -1061,11 +1168,20 @@ class Database:
                 WHERE status = 'running'
                 """
             )
+            reconcile(self.conn)
+            self.conn.execute(
+                """INSERT OR IGNORE INTO work_items(job_id,status,created_at)
+                SELECT DISTINCT j.id,'pending',? FROM jobs j
+                JOIN playlist_run_items i ON i.child_job_id=j.id
+                JOIN playlist_runs r ON r.id=i.run_id
+                WHERE r.status='processing' AND i.status='pending' AND j.status IN ('queued','retry')""",
+                (_now(),),
+            )
         return cur.rowcount
 
     def claim_work(self) -> WorkItem | None:
         """Atomically claim the oldest pending work item."""
-        with self.conn:
+        with self.atomic():
             row = self.conn.execute(
                 "SELECT * FROM work_items WHERE status = 'pending' ORDER BY id ASC LIMIT 1"
             ).fetchone()
@@ -1098,7 +1214,7 @@ class Database:
             """,
             ("failed" if error else "complete", _now(), error, work_id),
         )
-        self.conn.commit()
+        self._commit()
 
 
 def _row_to_job(row: sqlite3.Row) -> Job:
