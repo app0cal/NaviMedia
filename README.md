@@ -94,7 +94,6 @@ format     audio_format
 thumbnail  thumbnail_mode
 layout     output_layout
 metadata   metadata_mode
-playlist   playlist_mode
 ```
 
 The CLI talks to the localhost API by default. If the service is down and the terminal is interactive, it offers to start Docker Compose and retry the command. Set `MEDIA_DL_URL` or pass `--url` to target another service URL.
@@ -118,7 +117,7 @@ The dashboard supports:
 - Forced duplicate redownloads under `/music/Duplicates/<job-id>/`.
 - Paginated job history with parent/child playlist context.
 - Retry, skip, manual run, explicit queue import, and clear history.
-- Runtime settings for audio format, thumbnails, library layout, metadata cleanup, and playlist handling.
+- Runtime settings for audio format, thumbnails, library layout and metadata cleanup.
 
 Runtime settings persist to:
 
@@ -128,16 +127,13 @@ Runtime settings persist to:
 
 ## Playlist Handling
 
-Playlist handling is controlled by the dashboard setting `Playlist handling`.
+YouTube and YouTube Music playlists always expand into individual downloads. Existing playlist mode preferences are ignored. The service automatically schedules the children when the parent runs. Queue-only submissions wait for a manual run.
 
-- `Download playlist as one job` keeps current single-job behavior.
-- `Expand playlist into queued items` currently applies to YouTube and YouTube Music playlists.
+Expand the parent in job history to inspect download outcomes and logs. A parent stays in Processing until all downloads finish. With failures, the result is Partial success if any new audio was downloaded and Failed otherwise. With no failures, the result is Complete or Skipped when everything was already satisfied or intentionally skipped.
 
-Every playlist submission records the latest source membership for the expandable dashboard view. YouTube inventory uses flat `yt-dlp` metadata and Spotify inventory uses spotDL metadata-only output.
+Use **Retry failed** or `./bin/media-dl retry-failed 12` to retry failed downloads from playlist job 12. Run a fresh playlist check for unavailable inventory entries. Redacted attempt logs live under `/state/logs/jobs/` until history is cleared.
 
-When expansion is enabled, a one-time YouTube playlist creates one queued child job per new item and completes as a summary row. Child jobs are processed later by manual runs or normal job actions. Untracked Spotify playlists retain single-job download behavior.
-
-Tracked YouTube and Spotify playlists always use item-level jobs, regardless of this setting. A tracked playlist downloads its current items on the initial check and later queues only new or previously failed items. Removed source items are marked as removed in the dashboard; local music is never deleted.
+Untracked Spotify playlists retain single-job processing. Tracked playlists download new and failed items on subsequent checks. Removing a song from a playlist keeps its local audio.
 
 Tracking defaults to once a week. Schedules are stored in UTC and calculated from the completion of the last check. `Run now` resets that interval. After downtime, the service queues one catch-up check for each overdue playlist rather than replaying every missed interval.
 
@@ -213,6 +209,9 @@ Job and operation endpoints include:
 ```text
 POST /api/jobs
 POST /api/jobs/{job_id}/retry
+POST /api/jobs/{job_id}/retry-failed[?child_id=...]
+GET  /api/jobs/{job_id}/items?limit=50&offset=0
+GET  /api/jobs/{job_id}/logs[?attempt=...]
 POST /api/jobs/{job_id}/skip
 POST /api/run
 POST /api/import-queue

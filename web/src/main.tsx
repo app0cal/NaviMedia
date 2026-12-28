@@ -3,6 +3,11 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 
 type Job = {
+  playlist_run_id: number | null;
+  pending_count: number;
+  successful_count: number;
+  failed_count: number;
+  skipped_count: number;
   id: number;
   source: string;
   raw_url: string;
@@ -65,8 +70,6 @@ type Settings = {
   output_layouts: string[];
   metadata_mode: string;
   metadata_modes: string[];
-  playlist_mode: string;
-  playlist_modes: string[];
   default_thumbnail_path: string;
 };
 
@@ -116,6 +119,7 @@ function App() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [jobOffset, setJobOffset] = useState(0);
+  const currentOffset = useRef(0);
   const [jobTotal, setJobTotal] = useState(0);
   const [hasMoreJobs, setHasMoreJobs] = useState(false);
   const isPlaylist = playlistUrl(url);
@@ -124,11 +128,12 @@ function App() {
     expandedRef.current = expanded;
   }, [expanded]);
 
-  async function loadJobs(offset = jobOffset) {
+  async function loadJobs(offset = currentOffset.current) {
     setLoadingJobs(true);
     try {
-      const data = await api<JobsResponse>(`/api/jobs?limit=${JOB_PAGE_SIZE}&offset=${offset}`);
+      const data = await api<JobsResponse>(`/api/jobs?top_level_only=true&limit=${JOB_PAGE_SIZE}&offset=${offset}`);
       setJobs(data.jobs);
+      currentOffset.current = data.offset;
       setJobOffset(data.offset);
       setJobTotal(data.total);
       setHasMoreJobs(data.has_more);
@@ -187,7 +192,7 @@ function App() {
         return;
       }
       if (playlistId && expandedRef.current.has(playlistId)) {
-        debounce(() => void loadPlaylistItems(playlistId!));
+        debounce(() => void Promise.all([loadPlaylistItems(playlistId!), loadJobs(), loadTracked()]));
       }
     };
     events.addEventListener("connected", refreshJobs);
@@ -250,7 +255,6 @@ function App() {
             thumbnail_mode: settings.thumbnail_mode,
             output_layout: settings.output_layout,
             metadata_mode: settings.metadata_mode,
-            playlist_mode: settings.playlist_mode,
           }),
         }),
       );
@@ -303,9 +307,11 @@ function App() {
     });
   }
 
-  async function retryJob(job: Job) {
+  async function retryJob(job: Job, child?: number) {
     await action(`retry-${job.id}`, async () => {
-      await api(`/api/jobs/${job.id}/retry`, {
+      const target = job.playlist_run_id && job.failed_count > job.child_error_count
+        ? "retry-failed" + (child ? "?child_id=" + child : "") : "retry";
+      await api(`/api/jobs/${job.id}/${target}`, {
         method: "POST",
         body: JSON.stringify({ queue_only: false }),
       });
@@ -651,10 +657,10 @@ function JobTable({
   jobs: Job[];
   loading: boolean;
   busyAction: string | null;
-  onRetry: (job: Job) => void;
+  onRetry: (job: Job, child?: number) => void;
   onSkip: (job: Job) => void;
 } & ItemExpansionProps) {
-  if (loading) return <div className="empty-state">Loading recent jobs...</div>;
+  if (loading && !jobs.length) return <div className="empty-state">Loading recent jobs...</div>;
   if (!jobs.length) return <div className="empty-state">No jobs yet.</div>;
   return (
     <div className="table-wrap">
@@ -678,7 +684,8 @@ function JobTable({
                 <td className="mono">#{job.id}</td>
                 <td>{job.source}</td>
                 <td>
-                  <span className={`status ${job.status}`}>{job.status}</span>
+                  <span className={`status ${job.status}`}>{job.status === "partial" ? "Partial success" : job.status}</span>
+                  {job.playlist_run_id && job.child_count > 0 ? <progress aria-label="Playlist progress" max={job.child_count} value={job.child_count-job.pending_count}/> : null}
                 </td>
                 <td>
                   {job.playlist_id ? (
@@ -703,17 +710,18 @@ function JobTable({
                     <button
                       className="link-button"
                       onClick={() => onRetry(job)}
-                      disabled={busyAction === `retry-${job.id}`}
+                      disabled={!!busyAction || ["running","processing"].includes(job.status)}
                     >
-                      Retry
+                      {job.playlist_run_id && job.failed_count > job.child_error_count ? "Retry failed" : "Retry"}
                     </button>
-                    <button className="link-button danger" onClick={() => onSkip(job)}>
+                    <button disabled={["running","processing"].includes(job.status)} className="link-button danger" onClick={() => onSkip(job)}>
                       Skip
                     </button>
                   </div>
                 </td>
               </tr>
               {job.playlist_id && expanded.has(job.playlist_id) && (
+                job.playlist_run_id ? <RunItems job={job} retry={onRetry} /> :
                 <ItemExpansion items={items[job.playlist_id]} colSpan={8} />
               )}
             </React.Fragment>
@@ -722,6 +730,39 @@ function JobTable({
       </table>
     </div>
   );
+}
+
+type RunEntry = {
+  id: number; title: string | null; status: string; display_status: string; error: string | null;
+  skip_reason: string | null; child_job_id: number | null; attempts: number;
+};
+
+function RunItems({job,retry}: {job: Job; retry: (job: Job, child?: number) => void}) {
+  const [offset,setOffset] = useState(0);
+  const [page,setPage] = useState<{items: RunEntry[]; total: number}>();
+  const [error,setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setError(false);
+    api<{items: RunEntry[]; total: number}>(`/api/jobs/${job.id}/items?offset=${offset}`)
+      .then(result => { if (active) setPage(result); })
+      .catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  },[job,offset]);
+  return <tr><td colSpan={8}>
+    {error ? "Unable to load downloads" : !page ? "Loading downloads…" : <>
+      {page.items.map(item => <div className="run-entry" key={item.id}>
+        <strong>{item.title || "Unavailable entry"}</strong>
+        <span className={`status ${item.display_status}`}>{item.display_status}</span>
+        <span>{item.error || item.skip_reason}</span>
+        {item.child_job_id && item.attempts > 0 && <a href={`/api/jobs/${item.child_job_id}/logs?attempt=${item.attempts}`} target="_blank" rel="noreferrer">Logs</a>}
+        {item.child_job_id && item.status==="failed" && !job.pending_count &&
+          <button className="link-button" onClick={() => retry(job,item.child_job_id!)}>Retry</button>}
+      </div>)}
+      {offset > 0 && <button onClick={() => setOffset(offset-50)}>Previous</button>}
+      {offset+50 < page.total && <button onClick={() => setOffset(offset+50)}>Next</button>}
+    </>}
+  </td></tr>;
 }
 
 function ItemExpansion({ items, colSpan }: { items?: PlaylistItem[]; colSpan: number }) {
@@ -788,7 +829,6 @@ function SettingsPanel({
           <SettingSelect label="Thumbnails" value={settings?.thumbnail_mode} options={settings?.thumbnail_modes} onChange={(value) => select("thumbnail_mode", value)} />
           <SettingSelect label="Library layout" value={settings?.output_layout} options={settings?.output_layouts} onChange={(value) => select("output_layout", value)} />
           <SettingSelect label="Metadata" value={settings?.metadata_mode} options={settings?.metadata_modes} onChange={(value) => select("metadata_mode", value)} />
-          <SettingSelect label="Playlist handling" value={settings?.playlist_mode} options={settings?.playlist_modes} onChange={(value) => select("playlist_mode", value)} />
           <button className="button primary settings-save" type="submit" disabled={loading || saving || !settings}>
             {saving ? "Saving" : "Save settings"}
           </button>
@@ -958,6 +998,7 @@ function playlistUrl(value: string) {
 }
 
 function playlistContext(job: Job) {
+  if (job.playlist_run_id) return `${job.child_count-job.pending_count}/${job.child_count} processed`;
   if (job.parent_id !== null) return `Child of #${job.parent_id}`;
   if (job.child_count > 0) {
     return `${job.child_created_count}/${job.child_count} new, ${job.child_error_count} errors`;

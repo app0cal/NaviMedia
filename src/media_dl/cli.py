@@ -47,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
     status = sub.add_parser("status", help="show recent jobs")
     status.add_argument("--limit", type=int, default=25)
 
+    sub.add_parser("retry-failed", help="retry failed playlist downloads").add_argument(
+        "job_id", type=int
+    )
     retry = sub.add_parser("retry", help="mark a failed job for retry")
     retry.add_argument("job_id", type=int)
     retry.add_argument(
@@ -70,7 +73,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("serve", help="serve localhost API")
 
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     config = load_config()
     config.ensure_dirs()
 
@@ -134,6 +139,23 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
+    if args.command == "retry-failed":
+        from media_dl.db import Database
+
+        db = Database(config.db_path)
+        try:
+            from media_dl.jobs import process_submission
+
+            db.retry_failed(args.job_id)
+            result = process_submission(config, args.job_id)
+            print(result.status)
+            return int(result.status == "failed")
+        except (KeyError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        finally:
+            db.close()
+        return 0
     if args.command == "retry":
         result = retry_job(config, args.job_id, queue_only=args.queue_only)
         print(f"retry queued: job {result.job.id}")

@@ -11,7 +11,6 @@ from media_dl.config import Config
 from media_dl.db import Job
 from media_dl.urltools import Source
 
-
 OUTPUT_LAYOUT_SOURCE_FOLDERS = "source_folders"
 OUTPUT_LAYOUT_CREATOR_FOLDERS = "creator_folders"
 OUTPUT_LAYOUT_ARTIST_ALBUM_FOLDERS = "artist_album_folders"
@@ -30,13 +29,6 @@ ALLOWED_METADATA_MODES: tuple[str, ...] = (
 )
 DEFAULT_METADATA_MODE = METADATA_MODE_NAVIDROME_CLEAN
 
-PLAYLIST_MODE_SINGLE_JOB = "single_job"
-PLAYLIST_MODE_EXPAND_ITEMS = "expand_items"
-ALLOWED_PLAYLIST_MODES: tuple[str, ...] = (
-    PLAYLIST_MODE_SINGLE_JOB,
-    PLAYLIST_MODE_EXPAND_ITEMS,
-)
-DEFAULT_PLAYLIST_MODE = PLAYLIST_MODE_SINGLE_JOB
 
 COLLISION_SUFFIX_JOB_ID = "job_id"
 
@@ -48,7 +40,6 @@ class DownloadSettings(Protocol):
     thumbnail_mode: str
     output_layout: str
     metadata_mode: str
-    playlist_mode: str
 
 
 @dataclass(frozen=True)
@@ -72,14 +63,6 @@ class MetadataPolicy:
 
 
 @dataclass(frozen=True)
-class PlaylistPolicy:
-    """Describe how playlist parent jobs should be treated."""
-
-    mode: str
-    parent_behavior: str = "import_summary"
-
-
-@dataclass(frozen=True)
 class DownloadPlan:
     """Combine source, layout, metadata, playlist, archive, and duplicate decisions."""
 
@@ -90,7 +73,6 @@ class DownloadPlan:
     thumbnail_mode: str
     output_layout: OutputLayout
     metadata_policy: MetadataPolicy
-    playlist_policy: PlaylistPolicy
     use_archive: bool
     collision_suffix: str = COLLISION_SUFFIX_JOB_ID
 
@@ -112,7 +94,6 @@ def plan_download(config: Config, job: Job, settings: DownloadSettings) -> Downl
         thumbnail_mode=settings.thumbnail_mode,
         output_layout=layout,
         metadata_policy=MetadataPolicy(settings.metadata_mode),
-        playlist_policy=PlaylistPolicy(settings.playlist_mode),
         use_archive=job.source == Source.YOUTUBE and duplicate_job_id is None,
     )
 
@@ -175,9 +156,7 @@ def _source_layout(config: Config, source: Source) -> OutputLayout:
     if source == Source.YOUTUBE:
         output_root = config.music_root / "YouTube"
         template = str(
-            output_root
-            / "%(playlist,uploader)s"
-            / "%(playlist_index&{} - |)s%(title)s.%(ext)s"
+            output_root / "%(playlist,uploader)s" / "%(playlist_index&{} - |)s%(title)s.%(ext)s"
         )
         return OutputLayout(
             name=OUTPUT_LAYOUT_SOURCE_FOLDERS,
@@ -188,10 +167,7 @@ def _source_layout(config: Config, source: Source) -> OutputLayout:
     if source == Source.SPOTIFY:
         output_root = config.music_root / "Spotify"
         template = str(
-            output_root
-            / "{album-artist}"
-            / "{album}"
-            / "{track-number} - {title}.{output-ext}"
+            output_root / "{album-artist}" / "{album}" / "{track-number} - {title}.{output-ext}"
         )
         return OutputLayout(
             name=OUTPUT_LAYOUT_SOURCE_FOLDERS,
@@ -211,9 +187,7 @@ def _creator_layout(config: Config, source: Source, requested_layout: str) -> Ou
     """Return the creator-root layout for sources without reliable album metadata."""
     if source == Source.YOUTUBE:
         template = str(
-            config.music_root
-            / "%(uploader,channel|Unknown Artist)s"
-            / "%(title)s.%(ext)s"
+            config.music_root / "%(uploader,channel|Unknown Artist)s" / "%(title)s.%(ext)s"
         )
     elif source == Source.SPOTIFY:
         template = str(config.music_root / "{artist}" / "{title}.{output-ext}")
@@ -231,10 +205,7 @@ def _artist_album_layout(config: Config, source: Source, requested_layout: str) 
     """Return the Navidrome-friendly artist/album layout where source metadata supports it."""
     if source == Source.SPOTIFY:
         template = str(
-            config.music_root
-            / "{artist}"
-            / "{album}"
-            / "{track-number} - {title}.{output-ext}"
+            config.music_root / "{artist}" / "{album}" / "{track-number} - {title}.{output-ext}"
         )
         return OutputLayout(
             name=requested_layout,
@@ -256,16 +227,11 @@ def _duplicate_layout(
     output_root = config.music_root / "Duplicates" / str(duplicate_job_id) / source_name
     if source == Source.YOUTUBE:
         template = str(
-            output_root
-            / "%(playlist,uploader)s"
-            / "%(playlist_index&{} - |)s%(title)s.%(ext)s"
+            output_root / "%(playlist,uploader)s" / "%(playlist_index&{} - |)s%(title)s.%(ext)s"
         )
     else:
         template = str(
-            output_root
-            / "{album-artist}"
-            / "{album}"
-            / "{track-number} - {title}.{output-ext}"
+            output_root / "{album-artist}" / "{album}" / "{track-number} - {title}.{output-ext}"
         )
     return OutputLayout(
         name=requested_layout,

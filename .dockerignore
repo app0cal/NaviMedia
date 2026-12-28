@@ -12,3 +12,5 @@ state/
 downloads/
 web/node_modules/
 web/dist/
+
+/history.md

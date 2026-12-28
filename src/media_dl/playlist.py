@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+from media_dl.download_logs import redact
 from media_dl.urltools import Source, classify_url
 
 
@@ -30,6 +31,7 @@ class PlaylistItems:
     error_count: int
     entries: list[PlaylistEntry] = field(default_factory=list)
     title: str | None = None
+    warning: str | None = None
 
 
 def is_youtube_playlist_url(url: str) -> bool:
@@ -65,12 +67,22 @@ def extract_youtube_playlist_items(yt_dlp_bin: str, playlist_url: str) -> Playli
         check=False,
         text=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
+        errors="replace",
     )
-    if completed.returncode != 0:
-        raise RuntimeError(completed.stdout.strip() or "yt-dlp playlist extraction failed")
+    diagnostic = redact(completed.stderr.strip())
+    if completed.returncode:
+        detail = f": {diagnostic}" if diagnostic else ""
+        raise RuntimeError(
+            f"yt-dlp playlist extraction failed (exit {completed.returncode}){detail}"
+        )
 
-    return parse_youtube_playlist_json(completed.stdout)
+    try:
+        items = parse_youtube_playlist_json(completed.stdout)
+    except ValueError as exc:
+        detail = f": {diagnostic}" if diagnostic else ""
+        raise ValueError(f"{exc} (exit 0){detail}") from exc
+    return replace(items, warning=diagnostic or None)
 
 
 def parse_youtube_playlist_json(payload: str) -> PlaylistItems:

@@ -19,8 +19,8 @@ from media_dl.db import Database, Job, Playlist, PlaylistItem
 from media_dl.download_plan import (
     ALLOWED_METADATA_MODES,
     ALLOWED_OUTPUT_LAYOUTS,
-    ALLOWED_PLAYLIST_MODES,
 )
+from media_dl.events import EventBroker
 from media_dl.jobs import (
     ClearHistoryBlockedError,
     UnsupportedUrlError,
@@ -31,7 +31,6 @@ from media_dl.jobs import (
     retry_job,
     skip_job,
 )
-from media_dl.events import EventBroker
 from media_dl.playlist import is_playlist_url
 from media_dl.runtime_settings import (
     ALLOWED_AUDIO_FORMATS,
@@ -40,7 +39,6 @@ from media_dl.runtime_settings import (
     save_runtime_settings,
 )
 from media_dl.service_runtime import ServiceRuntime
-
 
 WEB_DIST_DIR = Path(__file__).with_name("static")
 
@@ -68,6 +66,12 @@ class JobResponse(BaseModel):
     playlist_id: int | None
     media_item_id: int | None
     job_kind: str
+    playlist_run_id: int | None = None
+    total_count: int | None = None
+    successful_count: int | None = None
+    failed_count: int | None = None
+    skipped_count: int | None = None
+    pending_count: int | None = None
 
 
 class AddJobRequest(BaseModel):
@@ -166,8 +170,6 @@ class RuntimeSettingsResponse(BaseModel):
     output_layouts: list[str]
     metadata_mode: str
     metadata_modes: list[str]
-    playlist_mode: str
-    playlist_modes: list[str]
     default_thumbnail_path: str
 
 
@@ -178,7 +180,6 @@ class UpdateRuntimeSettingsRequest(BaseModel):
     thumbnail_mode: str = "source"
     output_layout: str | None = None
     metadata_mode: str | None = None
-    playlist_mode: str | None = None
 
 
 class PlaylistResponse(BaseModel):
@@ -291,7 +292,6 @@ def create_app(config: Config | None = None) -> FastAPI:
             "thumbnail_mode": current.thumbnail_mode,
             "output_layout": current.output_layout,
             "metadata_mode": current.metadata_mode,
-            "playlist_mode": current.playlist_mode,
             "service_port": cfg.service_port,
         }
 
@@ -308,8 +308,6 @@ def create_app(config: Config | None = None) -> FastAPI:
             output_layouts=list(ALLOWED_OUTPUT_LAYOUTS),
             metadata_mode=current.metadata_mode,
             metadata_modes=list(ALLOWED_METADATA_MODES),
-            playlist_mode=current.playlist_mode,
-            playlist_modes=list(ALLOWED_PLAYLIST_MODES),
             default_thumbnail_path=str(cfg.resolved_default_thumbnail_path),
         )
 
@@ -324,7 +322,6 @@ def create_app(config: Config | None = None) -> FastAPI:
                 thumbnail_mode=request.thumbnail_mode,
                 output_layout=request.output_layout or existing.output_layout,
                 metadata_mode=request.metadata_mode or existing.metadata_mode,
-                playlist_mode=request.playlist_mode or existing.playlist_mode,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -337,18 +334,17 @@ def create_app(config: Config | None = None) -> FastAPI:
             output_layouts=list(ALLOWED_OUTPUT_LAYOUTS),
             metadata_mode=current.metadata_mode,
             metadata_modes=list(ALLOWED_METADATA_MODES),
-            playlist_mode=current.playlist_mode,
-            playlist_modes=list(ALLOWED_PLAYLIST_MODES),
             default_thumbnail_path=str(cfg.resolved_default_thumbnail_path),
         )
 
     @app.get("/api/jobs", response_model=JobListResponse)
     def jobs(
+        top_level_only: bool = False,
         limit: int = Query(default=25, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
     ) -> JobListResponse:
         """Return a bounded newest-first page of jobs."""
-        result = list_recent_jobs(cfg, limit=limit, offset=offset)
+        result = list_recent_jobs(cfg, limit=limit, offset=offset, top_level_only=top_level_only)
         return JobListResponse(
             jobs=[_job_response(job) for job in result.jobs],
             limit=result.limit,
@@ -398,7 +394,12 @@ def create_app(config: Config | None = None) -> FastAPI:
                     tracked=request.track_playlist,
                     interval_seconds=request.interval_seconds,
                 )
-                if request.track_playlist and result.job.status not in {"queued", "retry"}:
+                if request.track_playlist and result.job.status not in {
+                    "queued",
+                    "retry",
+                    "running",
+                    "processing",
+                }:
                     db.retry(result.job.id)
             finally:
                 db.close()
@@ -415,11 +416,68 @@ def create_app(config: Config | None = None) -> FastAPI:
             accepted=accepted,
         )
 
+    @app.get("/api/jobs/{job_id}/items")
+    def run_items(job_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+        db = Database(cfg.db_path)
+        try:
+            run = db.latest_run(job_id)
+            if not run:
+                raise HTTPException(404, "Playlist run not found")
+            rows = db.conn.execute(
+                """SELECT i.*, CASE WHEN i.status='pending' THEN j.status ELSE i.status END AS display_status FROM playlist_run_items i
+                LEFT JOIN jobs j ON i.child_job_id=j.id WHERE i.run_id=?
+                ORDER BY i.position,i.id LIMIT ? OFFSET ?""",
+                (run["id"], limit, offset),
+            )
+            return {
+                "items": [dict(r) for r in rows],
+                "total": sum(run[k] for k in run.keys() if k.endswith("_count")),
+            }
+        finally:
+            db.close()
+
+    @app.get("/api/jobs/{job_id}/logs")
+    def job_logs(job_id: int, attempt: int | None = Query(None, ge=1)):
+        from media_dl.download_logs import log_path
+
+        try:
+            job = _get_job(cfg, job_id)
+            path = log_path(cfg, job_id, attempt or job.attempts)
+            if (
+                not path.resolve().is_relative_to((cfg.state_dir / "logs" / "jobs").resolve())
+                or not path.is_file()
+            ):
+                raise HTTPException(404, "Log unavailable")
+            return FileResponse(
+                path,
+                media_type="text/plain",
+                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            )
+        except KeyError as exc:
+            raise HTTPException(404, "Job not found") from exc
+
+    @app.post("/api/jobs/{job_id}/retry-failed")
+    def retry_failed(job_id: int, child_id: int | None = None):
+        db = Database(cfg.db_path)
+        try:
+            job = db.retry_failed(job_id, child_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Job not found") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        finally:
+            db.close()
+        runtime_worker.wake()
+        broker.publish("jobs")
+        return _job_response(job)
+
     @app.post("/api/jobs/{job_id}/retry", response_model=JobActionResponse)
     def retry(job_id: int, request: RetryJobRequest) -> JobActionResponse:
         """Mark a job for retry and optionally queue it for background work."""
         try:
             result = retry_job(cfg, job_id, queue_only=True)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -437,17 +495,18 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Mark a job skipped with a manual reason."""
         try:
             job = skip_job(cfg, job_id, request.reason)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+        broker.publish("jobs")
         return JobActionResponse(job=_job_response(job))
 
     @app.post("/api/run", response_model=RunJobsResponse)
     def run_jobs(request: RunJobsRequest) -> RunJobsResponse:
         """Queue a bounded number of staged jobs for background processing."""
-        return RunJobsResponse(
-            queued=runtime_worker.enqueue_queued_jobs(request.max_jobs)
-        )
+        return RunJobsResponse(queued=runtime_worker.enqueue_queued_jobs(request.max_jobs))
 
     @app.post("/api/jobs/clear-history", response_model=ClearHistoryResponse)
     def clear_job_history() -> ClearHistoryResponse:
@@ -491,9 +550,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         db = Database(cfg.db_path)
         try:
             try:
-                items, total = db.list_playlist_items(
-                    playlist_id, limit=limit, offset=offset
-                )
+                items, total = db.list_playlist_items(playlist_id, limit=limit, offset=offset)
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
         finally:
@@ -512,10 +569,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         request: UpdatePlaylistRequest,
     ) -> PlaylistResponse:
         """Update a playlist schedule, pause state, or tracking state."""
-        if (
-            request.interval_seconds is not None
-            and request.interval_seconds % 3600
-        ):
+        if request.interval_seconds is not None and request.interval_seconds % 3600:
             raise HTTPException(
                 status_code=400,
                 detail="playlist intervals must use whole hours",
@@ -619,6 +673,9 @@ def _job_response(job: Job) -> JobResponse:
         playlist_id=job.playlist_id,
         media_item_id=job.media_item_id,
         job_kind=job.job_kind,
+        playlist_run_id=job.progress["id"] if job.progress else None,
+        total_count=job.child_count if job.progress else None,
+        **{key: value for key, value in (job.progress or {}).items() if key.endswith("_count")},
     )
 
 

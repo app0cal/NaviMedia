@@ -39,7 +39,6 @@ def settings(output_layout: str):
         thumbnail_mode="source",
         output_layout=output_layout,
         metadata_mode="source",
-        playlist_mode="single_job",
     )
 
 
@@ -50,7 +49,6 @@ def default_settings():
         thumbnail_mode="source",
         output_layout=DEFAULT_OUTPUT_LAYOUT,
         metadata_mode=DEFAULT_METADATA_MODE,
-        playlist_mode="single_job",
     )
 
 

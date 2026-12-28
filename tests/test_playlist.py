@@ -104,3 +104,50 @@ def test_spotify_playlist_detection_and_metadata_parsing():
     assert items.urls == ["https://open.spotify.com/track/track123"]
     assert items.entries[0].provider_id == "track123"
     assert items.entries[0].artist == "First, Second"
+
+
+@pytest.mark.parametrize(
+    "warning",
+    [
+        "",
+        "WARNING: 9 unavailable videos are hidden",
+        "WARNING: JavaScript runtime missing\nWARNING: other",
+    ],
+)
+def test_separate_inventory_streams(monkeypatch, warning):
+    import subprocess
+    from media_dl.playlist import extract_youtube_playlist_items
+
+    def extract(cmd, **kwargs):
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.PIPE
+        payload = json.dumps({"entries": [{"id": f"video{i}"} for i in range(32)]})
+        return subprocess.CompletedProcess(cmd, 0, payload, warning)
+
+    monkeypatch.setattr(subprocess, "run", extract)
+    result = extract_youtube_playlist_items("yt-dlp", "playlist")
+    assert len(result.entries) == 32 and result.error_count == 0
+    assert result.warning == (warning or None)
+
+
+@pytest.mark.parametrize(
+    "code,payload,diagnostic,expected",
+    [
+        (0, "", "", "invalid playlist JSON"),
+        (0, "garbage", "warning", "invalid playlist JSON"),
+        (0, "{}", "", "did not include entries"),
+        (1, "", "ERROR: denied", "denied"),
+        (1, '{"entries":[]}', "fatal", "fatal"),
+        (2, "", "", "exit 2"),
+    ],
+)
+def test_inventory_errors(monkeypatch, code, payload, diagnostic, expected):
+    import subprocess
+    from media_dl.playlist import extract_youtube_playlist_items
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, code, payload, diagnostic),
+    )
+    with pytest.raises(RuntimeError if code else ValueError, match=expected):
+        extract_youtube_playlist_items("yt-dlp", "playlist")

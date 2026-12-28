@@ -1,13 +1,17 @@
+import json
+
+import pytest
+
 """Tests for downloader command generation and post-processing behavior."""
 
-from pathlib import Path
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 from media_dl.config import Config
 from media_dl.db import Job
-from media_dl.downloader import Downloader, _warning_from_output
 from media_dl.download_plan import MetadataPolicy
+from media_dl.downloader import Downloader, _warning_from_output
 from media_dl.urltools import Source
 
 
@@ -29,11 +33,13 @@ def test_youtube_command_contains_playlist_archive_and_metadata(tmp_path):
     command = downloader.youtube_command("https://youtube.com/playlist?list=PL123")
 
     assert command[0] == "yt-dlp"
-    assert "--yes-playlist" in command
+    assert "--no-playlist" in command
     assert "--download-archive" in command
     assert "--embed-metadata" in command
     assert "--embed-thumbnail" in command
-    assert any(str(tmp_path / "music" / "%(uploader,channel|Unknown Artist)s") in arg for arg in command)
+    assert any(
+        str(tmp_path / "music" / "%(uploader,channel|Unknown Artist)s") in arg for arg in command
+    )
     assert not any(str(tmp_path / "music" / "YouTube") in arg for arg in command)
     assert "https://youtube.com/playlist?list=PL123" == command[-1]
 
@@ -45,7 +51,6 @@ def test_source_folder_youtube_command_keeps_legacy_path(tmp_path):
         thumbnail_mode="source",
         output_layout="source_folders",
         metadata_mode="source",
-        playlist_mode="single_job",
     )
     command = Downloader(config(tmp_path), settings=settings).youtube_command(
         "https://youtube.com/playlist?list=PL123"
@@ -115,7 +120,9 @@ def test_spotify_command_skips_album_art_for_none_or_default_mode(tmp_path):
 def test_duplicate_spotify_command_uses_duplicate_path(tmp_path):
     """Verify forced Spotify duplicates use duplicate output paths."""
     downloader = Downloader(config(tmp_path))
-    command = downloader.spotify_command("https://open.spotify.com/playlist/abc", duplicate_job_id=42)
+    command = downloader.spotify_command(
+        "https://open.spotify.com/playlist/abc", duplicate_job_id=42
+    )
 
     duplicate_root = str(tmp_path / "music" / "Duplicates" / "42" / "Spotify")
     assert any(duplicate_root in arg for arg in command)
@@ -172,8 +179,8 @@ def test_warning_from_output_ignores_normal_thumbnail_probe_messages():
     assert warning is None
 
 
-def test_run_treats_finished_playlist_item_error_as_warning(tmp_path, monkeypatch):
-    """Verify nonzero playlist runs can complete with warning after finished playlist."""
+def test_run_rejects_playlist(tmp_path, monkeypatch):
+    """Playlist URLs cannot enter the individual downloader."""
     downloader = Downloader(config(tmp_path))
     job = Job(
         id=1,
@@ -202,10 +209,8 @@ def test_run_treats_finished_playlist_item_error_as_warning(tmp_path, monkeypatc
 
     monkeypatch.setattr("subprocess.run", fake_run)
 
-    result = downloader.run(job)
-
-    assert result.output_path == tmp_path / "music"
-    assert result.warning.startswith("Some playlist items failed.")
+    with pytest.raises(RuntimeError, match="inventory expansion"):
+        downloader.run(job)
 
 
 def test_run_still_fails_nonzero_without_finished_playlist(tmp_path, monkeypatch):
@@ -276,14 +281,13 @@ def test_run_applies_default_thumbnail_to_new_audio_file(tmp_path, monkeypatch):
         thumbnail_mode="default",
         output_layout="source_folders",
         metadata_mode="source",
-        playlist_mode="single_job",
     )
     embedded = {}
 
     def fake_run(*args, **kwargs):
         """Create a new audio file and report successful downloader completion."""
         audio_path.write_bytes(b"audio")
-        return SimpleNamespace(returncode=0, stdout="")
+        return SimpleNamespace(returncode=0, stdout="NAVI_AUDIO=" + json.dumps(str(audio_path)))
 
     def fake_embed(path, image_bytes, mime):
         """Capture thumbnail embedding arguments."""
@@ -335,12 +339,12 @@ def test_default_thumbnail_missing_returns_warning(tmp_path, monkeypatch):
         thumbnail_mode="default",
         output_layout="source_folders",
         metadata_mode="source",
-        playlist_mode="single_job",
     )
 
     def fake_run(*args, **kwargs):
-        """Return a successful downloader completion without creating files."""
-        return SimpleNamespace(returncode=0, stdout="")
+        audio_path = cfg.music_root / "song.m4a"
+        audio_path.write_bytes(b"audio")
+        return SimpleNamespace(returncode=0, stdout="NAVI_AUDIO=" + json.dumps(str(audio_path)))
 
     monkeypatch.setattr("subprocess.run", fake_run)
 
@@ -361,7 +365,6 @@ def test_run_applies_navidrome_metadata_cleanup_to_new_audio_file(tmp_path, monk
         thumbnail_mode="source",
         output_layout="source_folders",
         metadata_mode="navidrome_clean",
-        playlist_mode="single_job",
     )
     job = Job(
         id=1,
@@ -382,7 +385,7 @@ def test_run_applies_navidrome_metadata_cleanup_to_new_audio_file(tmp_path, monk
     def fake_run(*args, **kwargs):
         """Create a new audio file and report successful downloader completion."""
         audio_path.write_bytes(b"audio")
-        return SimpleNamespace(returncode=0, stdout="")
+        return SimpleNamespace(returncode=0, stdout="NAVI_AUDIO=" + json.dumps(str(audio_path)))
 
     def fake_clean(paths, policy):
         """Capture metadata cleanup inputs."""
@@ -414,7 +417,6 @@ def test_run_metadata_cleanup_warning_completes_job_with_warning(tmp_path, monke
         thumbnail_mode="source",
         output_layout="source_folders",
         metadata_mode="navidrome_clean",
-        playlist_mode="single_job",
     )
     job = Job(
         id=1,
@@ -434,7 +436,7 @@ def test_run_metadata_cleanup_warning_completes_job_with_warning(tmp_path, monke
     def fake_run(*args, **kwargs):
         """Create a new audio file and report successful downloader completion."""
         audio_path.write_bytes(b"audio")
-        return SimpleNamespace(returncode=0, stdout="")
+        return SimpleNamespace(returncode=0, stdout="NAVI_AUDIO=" + json.dumps(str(audio_path)))
 
     monkeypatch.setattr("subprocess.run", fake_run)
     monkeypatch.setattr(
