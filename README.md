@@ -297,3 +297,9 @@ docker compose logs --since 10m --follow downloader
 - Spotify is not downloaded directly from Spotify; `spotDL` uses Spotify metadata and downloads matched audio from YouTube/YouTube Music.
 - The image includes Deno plus `yt-dlp[default]` because current YouTube extraction needs an external JavaScript runtime and EJS challenge solver support.
 - Navidrome does not write metadata to music files. This downloader writes tagged files before Navidrome scans them.
+
+### Playlist browser
+
+Expand a tracked playlist to browse artwork or a job to review downloads. Use the view switch to save a desktop layout for each section. Narrow displays use compact cards. Search and filters apply to the entire playlist. Select a song for details or use the three-dot menu, right-click, or Shift+F10 for actions.
+
+The browser loads available covers from provider image hosts. Missing covers use the configured `/config/default.jpg` (JPEG or PNG), then a music icon. Replacing the file also affects future downloads in default artwork mode. Older entries may lack artwork until their next inventory check.

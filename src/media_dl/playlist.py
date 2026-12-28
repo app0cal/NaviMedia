@@ -21,6 +21,31 @@ class PlaylistEntry:
     title: str
     artist: str
     position: int
+    album: str | None = None
+    thumbnail: str | None = None
+
+
+def _thumbnail(entry):
+    candidates = [entry.get("thumbnail"), entry.get("cover_url")]
+    thumbs = entry.get("thumbnails")
+    if isinstance(thumbs, list):
+        candidates.extend(t.get("url") for t in reversed(thumbs) if isinstance(t, dict))
+    for value in candidates:
+        if not isinstance(value, str):
+            continue
+        try:
+            url = urlparse(value)
+            if url.scheme == "https" and url.netloc in {
+                "i.ytimg.com",
+                "i1.ytimg.com",
+                "i.scdn.co",
+                "image-cdn-ak.spotifycdn.com",
+                "lh3.googleusercontent.com",
+            }:
+                return value
+        except ValueError:
+            continue
+    return None
 
 
 @dataclass(frozen=True)
@@ -121,6 +146,8 @@ def parse_youtube_playlist_json(payload: str) -> PlaylistItems:
                     or _text(entry, "channel")
                     or "Unknown artist"
                 ),
+                album=_text(entry, "album"),
+                thumbnail=_thumbnail(entry),
                 position=_integer(entry, "playlist_index") or fallback_position,
             )
         )
@@ -176,6 +203,8 @@ def parse_spotify_playlist_json(payload: str) -> PlaylistItems:
                 url=url,
                 title=_text(item, "name") or _text(item, "title") or "Unknown title",
                 artist=_spotify_artists(item),
+                album=_text(item, "album_name") or _text(item, "album"),
+                thumbnail=_thumbnail(item),
                 position=_integer(item, "list_position") or fallback_position,
             )
         )

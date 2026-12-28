@@ -151,3 +151,12 @@ def test_inventory_errors(monkeypatch, code, payload, diagnostic, expected):
     )
     with pytest.raises(RuntimeError if code else ValueError, match=expected):
         extract_youtube_playlist_items("yt-dlp", "playlist")
+
+
+def test_provider_display_metadata():
+    result = parse_youtube_playlist_json(json.dumps({"entries":[
+        {"id":"a","album":"Record","thumbnails":[{"url":"https://i.ytimg.com/a.jpg"}]},
+        {"id":"b","thumbnail":"https://untrusted.example/test.jpg"}]}))
+    assert result.entries[0].thumbnail == "https://i.ytimg.com/a.jpg"
+    assert result.entries[0].album == "Record"
+    assert result.entries[1].thumbnail is None

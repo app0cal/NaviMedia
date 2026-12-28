@@ -79,6 +79,10 @@ class PlaylistItem:
     output_path: str | None
     last_error: str | None
     download_job_id: int | None
+    album: str | None = None
+    thumbnail: str | None = None
+    attempts: int = 0
+    retryable: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +114,18 @@ class Database:
                     row["name"] for row in self.conn.execute("PRAGMA table_info(playlist_runs)")
                 }:
                     self.conn.execute("ALTER TABLE playlist_runs ADD COLUMN inventory_warning TEXT")
+
+        for table, fields in [
+            ("media_items", ("album", "thumbnail")),
+            ("playlist_run_items", ("album", "thumbnail", "artist", "url")),
+        ]:
+            columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if not columns.issuperset(fields):
+                with self.atomic():
+                    columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                    for name in fields:
+                        if name not in columns:
+                            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")
 
     _nested = False
 
@@ -499,8 +515,8 @@ class Database:
             ).lastrowid
             self.conn.execute(
                 """INSERT INTO playlist_run_items
-                (run_id,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts)
-                SELECT ?,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts
+                (run_id,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts,artist,album,thumbnail,url)
+                SELECT ?,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts,artist,album,thumbnail,url
                 FROM playlist_run_items WHERE run_id=?""",
                 (run, previous["id"]),
             )
@@ -1013,17 +1029,27 @@ class Database:
                 self.conn.execute(
                     """
                     INSERT INTO media_items (
-                        source, provider_id, normalized_url, title, artist,
+                        source, provider_id, normalized_url, title, artist, album, thumbnail,
                         created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(source, provider_id) DO UPDATE SET
                         normalized_url = excluded.normalized_url,
                         title = excluded.title,
-                        artist = excluded.artist,
+                        artist = excluded.artist, album=excluded.album,thumbnail=excluded.thumbnail,
                         updated_at = excluded.updated_at
                     """,
-                    (source_value, provider_id, url, title, artist, now, now),
+                    (
+                        source_value,
+                        provider_id,
+                        url,
+                        title,
+                        artist,
+                        getattr(entry, "album", None),
+                        getattr(entry, "thumbnail", None),
+                        now,
+                        now,
+                    ),
                 )
                 media_row = self.conn.execute(
                     """
@@ -1054,28 +1080,42 @@ class Database:
         *,
         limit: int = 100,
         offset: int = 0,
+        q: str = "",
+        status: str = "",
     ) -> tuple[list[PlaylistItem], int]:
         """Return one ordered page of current and removed playlist items."""
         self.get_playlist(playlist_id)
-        total_row = self.conn.execute(
-            "SELECT COUNT(*) AS total FROM playlist_memberships WHERE playlist_id = ?",
-            (playlist_id,),
-        ).fetchone()
+        rows, total = self.item_page(
+            """SELECT m.*,p.playlist_id,p.position,p.active,
+            COALESCE(j.attempts,0) AS attempts,m.download_status AS display_status,
+            (p.active AND j.status='failed' AND EXISTS (
+              SELECT 1 FROM playlist_run_items i JOIN playlists l ON l.id=p.playlist_id
+              JOIN jobs parent ON parent.id=l.job_id
+              WHERE i.child_job_id=j.id AND i.status='failed' AND parent.status IN ('failed','partial')
+              AND i.run_id=(SELECT max(id) FROM playlist_runs WHERE parent_job_id=l.job_id)
+            )) AS retryable
+            FROM playlist_memberships p JOIN media_items m ON m.id=p.media_item_id
+            LEFT JOIN jobs j ON j.id=m.download_job_id WHERE p.playlist_id=?""",
+            playlist_id,
+            q,
+            status,
+            limit,
+            offset,
+        )
+        return [_row_to_playlist_item(r) for r in rows], total
+
+    def item_page(self, query, identity, q, status, limit, offset):
+        """Filter trusted membership or run queries before paging."""
+        sql = f"""FROM ({query}) WHERE instr(lower(coalesce(title,'') || ' ' || coalesce(artist,'') || ' ' || coalesce(album,'')),lower(?))>0
+            AND (?='' OR display_status=? OR (?='removed' AND active=0)
+              OR (?='active' AND display_status IN ('pending','queued','retry','running')))"""
+        args = (identity, q.strip(), status, status, status, status)
+        total = self.conn.execute("SELECT count(*) " + sql, args).fetchone()[0]
         rows = self.conn.execute(
-            """
-            SELECT media_items.*, playlist_memberships.playlist_id,
-                   playlist_memberships.position, playlist_memberships.active
-            FROM playlist_memberships
-            JOIN media_items ON media_items.id = playlist_memberships.media_item_id
-            WHERE playlist_memberships.playlist_id = ?
-            ORDER BY playlist_memberships.active DESC,
-                     playlist_memberships.position ASC,
-                     media_items.id ASC
-            LIMIT ? OFFSET ?
-            """,
-            (playlist_id, limit, offset),
+            "SELECT * " + sql + " ORDER BY active DESC,position,id LIMIT ? OFFSET ?",
+            (*args, limit, offset),
         ).fetchall()
-        return ([_row_to_playlist_item(row) for row in rows], int(total_row["total"]))
+        return rows, total
 
     def link_media_download_job(self, media_item_id: int, job_id: int) -> None:
         """Associate a canonical media item with its download job."""
@@ -1272,6 +1312,10 @@ def _row_to_playlist_item(row: sqlite3.Row) -> PlaylistItem:
         url=row["normalized_url"],
         title=row["title"],
         artist=row["artist"],
+        album=row["album"],
+        thumbnail=row["thumbnail"],
+        retryable=bool(row["retryable"]) if "retryable" in row.keys() else False,
+        attempts=row["attempts"] if "attempts" in row.keys() else 0,
         position=row["position"],
         active=bool(row["active"]),
         download_status=row["download_status"],

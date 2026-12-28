@@ -293,3 +293,28 @@ def test_inventory_failure_preserves_diagnostic(library, monkeypatch):
     assert job.status == "failed" and "access denied" in job.last_error
     assert "secret" not in job.last_error
     assert "exit 1" in log_path(cfg, parent.id, 1).read_text()
+
+
+def test_browser_snapshot_and_retry(library, monkeypatch):
+    from media_dl.playlist import PlaylistEntry
+
+    cfg, db, parent, outcomes, _ = library
+    playlist = db.ensure_playlist(parent, tracked=True)
+    url = "https://www.youtube.com/watch?v=video0"
+    entry = PlaylistEntry(Source.YOUTUBE, "video0", url, "Track", "Artist", 1,
+                          "Album", "https://i.ytimg.com/cover.jpg")
+    monkeypatch.setattr("media_dl.worker.extract_youtube_playlist_items",
+                        lambda *args: PlaylistItems([url], 0, [entry]))
+    run_once(cfg)
+    client = TestClient(create_app(cfg))
+    inventory = f"/api/playlists/{playlist.id}/items"
+    history = f"/api/jobs/{parent.id}/items"
+    item = client.get(inventory).json()["items"][0]
+    assert item["retryable"] and item["thumbnail"] == entry.thumbnail
+    assert client.get(history + "?q=album&status=failed").json()["total"] == 1
+    outcomes[0] = "complete"
+    db.retry_failed(parent.id, item["download_job_id"])
+    run_once(cfg)
+    assert not client.get(inventory).json()["items"][0]["retryable"]
+    item = client.get(history + "?q=artist&status=complete").json()["items"][0]
+    assert item["album"] == "Album" and item["url"] == url
