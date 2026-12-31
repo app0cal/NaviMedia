@@ -46,6 +46,7 @@ WEB_DIST_DIR = Path(__file__).with_name("static")
 class JobResponse(BaseModel):
     """Serialize a job row for API and dashboard consumers."""
 
+    card: dict | None = None
     id: int
     source: str
     raw_url: str
@@ -692,6 +693,7 @@ def app_for_tests(config: Config) -> Iterator[FastAPI]:
 def _job_response(job: Job) -> JobResponse:
     """Convert a Job dataclass into its API response model."""
     return JobResponse(
+        card=job.card,
         id=job.id,
         source=job.source.value,
         raw_url=job.raw_url,

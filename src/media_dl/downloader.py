@@ -38,6 +38,35 @@ class DownloadResult:
     output_path: Path
     warning: str | None = None
     skip_reason: str | None = None
+    card: dict | None = None
+
+
+def _audio_card(files, lines):
+    import mutagen
+
+    from .playlist import _thumbnail
+
+    card = {}
+    for line in lines:
+        if line.startswith("NAVI_COVER="):
+            try:
+                url = _thumbnail({"thumbnail": json.loads(line.partition("=")[2])})
+                if url:
+                    card["thumbnails"] = [url]
+            except ValueError:
+                pass
+    if len(files) == 1:
+        card["title"] = files[0].stem
+        try:
+            audio = mutagen.File(files[0], easy=True)
+            if audio is not None:
+                for key in ("title", "artist", "album"):
+                    if audio.get(key):
+                        card[key] = str(audio[key][0])
+                card["duration_seconds"] = round(audio.info.length)
+        except (OSError, ValueError, TypeError, IndexError, AttributeError, OverflowError, mutagen.MutagenError):
+            return card
+    return card
 
 
 @dataclass(frozen=True)
@@ -136,6 +165,10 @@ class Downloader:
             new_audio_files = _new_audio_files(output_root, started_at)
         return DownloadResult(
             output_path=output_root,
+            card=_audio_card(
+                new_audio_files,
+                completed.stdout.splitlines() if job.source == Source.YOUTUBE else [],
+            ),
             warning=_combine_warnings(
                 warning,
                 self._apply_default_thumbnail(new_audio_files, plan.thumbnail_mode),
@@ -160,6 +193,8 @@ class Downloader:
             "--no-simulate",
             "--print",
             "after_move:NAVI_AUDIO=%(filepath)j",
+            "--print",
+            "after_move:NAVI_COVER=%(thumbnail)j",
             "--no-quiet",
             "--extract-audio",
             "--audio-format",

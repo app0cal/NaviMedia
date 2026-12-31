@@ -1,0 +1,384 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #0b1220;
+  color: #edf4ff;
+  font: 15px system-ui;
+  color-scheme: dark;
+}
+header,
+main {
+  max-width: 1140px;
+  margin: auto;
+  padding: 20px;
+}
+header {
+  position: sticky;
+  top: 0;
+  background: #0b1220f7;
+  z-index: 5;
+  border-bottom: 1px solid #26364b;
+}
+header div,
+nav,
+.buttons,
+footer,
+.meter,
+.status,
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+header div:first-child,
+h2,
+footer {
+  justify-content: space-between;
+}
+header strong {
+  font-size: 20px;
+}
+small,
+label,
+footer {
+  color: #a7b9d1;
+  font-size: 13px;
+  font-weight: 400;
+}
+nav {
+  margin: 16px 0;
+}
+button,
+select {
+  background: #141f31;
+  border: 1px solid #354862;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: #dfeaff;
+  font: 600 13px system-ui;
+  cursor: pointer;
+}
+button:hover,
+select:hover {
+  background: #253954;
+}
+button[aria-pressed="true"] {
+  background: #235ed2;
+  border-color: #427ff2;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.Tablet {
+  max-width: 768px;
+}
+.Mobile {
+  max-width: 390px;
+}
+section {
+  container-type: inline-size;
+  margin-bottom: 40px;
+}
+h2 {
+  font-size: 19px;
+}
+article {
+  position: relative;
+  display: grid;
+  grid-template-columns: clamp(150px, 23cqw, 245px) minmax(0, 1fr) auto;
+  grid-template-areas: "art info controls" "art status controls" "art meter controls" "foot foot foot";
+  background: #151f2e;
+  border: 1px solid #2a394f;
+  border-radius: 16px;
+  padding: 16px;
+  gap: 9px 22px;
+  margin-bottom: 12px;
+  align-items: center;
+}
+.art {
+  grid-area: art;
+  aspect-ratio: 16/9;
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  display: grid;
+  gap: 2px;
+  background: #29394f;
+}
+.art svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  position: absolute;
+}
+.art div {
+  position: relative;
+}
+.art span {
+  margin: auto;
+  font-size: 36px;
+}
+.n2,
+.n3,
+.n4 {
+  grid-template-columns: 1fr 1fr;
+}
+.n3 div:first-child {
+  grid-row: span 2;
+}
+.art b {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  background: #070c17d9;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.info {
+  grid-area: info;
+  overflow-wrap: anywhere;
+}
+h3 {
+  font-size: 19px;
+  margin: 0 0 4px;
+}
+.controls {
+  grid-area: controls;
+  align-self: start;
+}
+.buttons {
+  gap: 5px;
+  justify-content: end;
+}
+.buttons button,
+.close {
+  background: transparent;
+  border-color: transparent;
+  font-size: 17px;
+  padding: 6px 9px;
+  color: #bdcce0;
+}
+.buttons button:hover {
+  background: #33445c;
+}
+.buttons
+  button:not([title="More actions"], [title="Warnings"], [title="Skip"]) {
+  font-size: 14px;
+  background: #203654;
+  color: #9ecdff;
+}
+.buttons .warn {
+  color: #ffc759;
+  font-size: 21px;
+}
+.danger {
+  color: #ff9797;
+}
+.status {
+  grid-area: status;
+}
+.status span {
+  background: #203d62;
+  color: #93ccff;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 20px;
+}
+span[data-state="Complete"] {
+  background: #123c33;
+  color: #86efbb;
+}
+span[data-state="Partial success"] {
+  background: #453521;
+  color: #ffd178;
+}
+span[data-state="Failed"] {
+  background: #4b242e;
+  color: #ffa3a3;
+}
+.meter {
+  grid-area: meter;
+  flex-wrap: nowrap;
+}
+.meter small {
+  white-space: nowrap;
+  font-size: 12px;
+}
+progress {
+  appearance: none;
+  border: none;
+  background: #32445d;
+  height: 6px;
+  border-radius: 8px;
+  overflow: hidden;
+  width: min(300px, 60%);
+  min-width: 0;
+}
+progress::-webkit-progress-bar {
+  background: #32445d;
+}
+progress::-webkit-progress-value {
+  background: #48bafa;
+}
+progress::-moz-progress-bar {
+  background: #48bafa;
+}
+footer {
+  grid-area: foot;
+  border-top: 1px solid #314056;
+  padding-top: 10px;
+}
+.B {
+  border-left: 3px solid #579bff;
+}
+.B .controls {
+  align-self: center;
+}
+.C {
+  grid-template-columns: 124px 1fr auto auto;
+  grid-template-areas: "art info status controls" "art meter meter controls";
+  padding: 10px;
+  gap: 4px 14px;
+  border-radius: 9px;
+  margin-bottom: 5px;
+}
+.C h3 {
+  font-size: 16px;
+}
+.C .controls {
+  align-self: center;
+}
+.E {
+  background: linear-gradient(110deg, #392947, #171f33 65%);
+  border: 0;
+  padding: 22px;
+  grid-template-columns: 27% 1fr auto;
+}
+.E h3 {
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.E progress {
+  position: absolute;
+  bottom: 0;
+  left: 1%;
+  width: 98%;
+  height: 3px;
+}
+.E .status span {
+  background: transparent;
+  padding: 0;
+}
+.E .status span:before {
+  content: "●  ";
+}
+.popup {
+  position: absolute;
+  right: 12px;
+  top: 54px;
+  z-index: 3;
+  width: min(310px, 90%);
+  padding: 14px;
+  border-radius: 12px;
+  background: #101a2b;
+  border: 1px solid #465975;
+  box-shadow: 0 14px 36px #0008;
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.popup > button:not(.close) {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-top: 4px;
+}
+.close {
+  float: right;
+}
+.track {
+  padding: 10px 0;
+  border-bottom: 1px solid #32445d;
+}
+.controls:has(.inline),
+.D .controls:has(.popup) {
+  display: contents;
+}
+.controls > .buttons {
+  grid-area: controls;
+  align-self: start;
+}
+.inline,
+.D .popup {
+  position: static;
+  grid-column: 1/-1;
+  grid-row: 5;
+  width: 100%;
+  box-shadow: none;
+  z-index: auto;
+}
+@container (max-width:760px) {
+  article,
+  .C,
+  .E {
+    grid-template-columns: 30% minmax(0, 1fr);
+    grid-template-areas: "art info" "art status" "meter controls" "foot foot";
+    gap: 10px;
+  }
+  .meter {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  progress {
+    width: 100%;
+  }
+}
+@container (max-width:510px) {
+  article,
+  .C,
+  .E {
+    padding: 12px;
+    grid-template-columns: 36% minmax(0, 1fr);
+    grid-template-areas: "art info" "status status" "meter meter" "controls controls" "foot foot";
+    gap: 7px;
+  }
+  h3,
+  .E h3 {
+    font-size: 15px;
+  }
+  .meter {
+    flex-wrap: nowrap;
+  }
+  progress {
+    width: 50%;
+  }
+  .popup {
+    top: auto;
+    bottom: 45px;
+  }
+  .buttons {
+    gap: 2px;
+  }
+}
+@media (max-width: 700px) {
+  header {
+    position: static;
+  }
+  header,
+  main {
+    padding: 10px;
+  }
+  nav {
+    gap: 4px;
+  }
+  button,
+  select {
+    padding: 6px;
+  }
+}

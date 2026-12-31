@@ -23,6 +23,17 @@ class PlaylistEntry:
     position: int
     album: str | None = None
     thumbnail: str | None = None
+    duration_seconds: int | None = None
+
+
+def _duration(entry):
+    try:
+        seconds = float(
+            entry.get("duration") or float(entry.get("duration_ms") or 0) / 1000
+        )
+        return round(seconds) if 0.5 <= seconds <= 2147483647 else None
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def _thumbnail(entry):
@@ -57,6 +68,8 @@ class PlaylistItems:
     entries: list[PlaylistEntry] = field(default_factory=list)
     title: str | None = None
     warning: str | None = None
+    error_positions: tuple[int, ...] = ()
+    creator: str | None = None
 
 
 def is_youtube_playlist_url(url: str) -> bool:
@@ -122,12 +135,14 @@ def parse_youtube_playlist_json(payload: str) -> PlaylistItems:
         raise ValueError("yt-dlp playlist JSON did not include entries")
 
     urls: list[str] = []
+    missing = []
     normalized_entries: list[PlaylistEntry] = []
     error_count = 0
     seen: set[str] = set()
     for fallback_position, entry in enumerate(entries, start=1):
         url = _url_for_entry(entry)
         if url is None:
+            missing.append(_integer(entry, "playlist_index") or fallback_position)
             error_count += 1
             continue
         if url in seen:
@@ -148,6 +163,7 @@ def parse_youtube_playlist_json(payload: str) -> PlaylistItems:
                 ),
                 album=_text(entry, "album"),
                 thumbnail=_thumbnail(entry),
+                duration_seconds=_duration(entry),
                 position=_integer(entry, "playlist_index") or fallback_position,
             )
         )
@@ -156,6 +172,8 @@ def parse_youtube_playlist_json(payload: str) -> PlaylistItems:
         urls=urls,
         error_count=error_count,
         entries=normalized_entries,
+        error_positions=tuple(missing),
+        creator=_text(data, "channel") or _text(data, "uploader"),
         title=_text(data, "title"),
     )
 
@@ -170,7 +188,9 @@ def extract_spotify_playlist_items(spotdl_bin: str, playlist_url: str) -> Playli
         stderr=subprocess.STDOUT,
     )
     if completed.returncode != 0:
-        raise RuntimeError(completed.stdout.strip() or "spotDL playlist extraction failed")
+        raise RuntimeError(
+            completed.stdout.strip() or "spotDL playlist extraction failed"
+        )
     return parse_spotify_playlist_json(completed.stdout)
 
 
@@ -205,6 +225,7 @@ def parse_spotify_playlist_json(payload: str) -> PlaylistItems:
                 artist=_spotify_artists(item),
                 album=_text(item, "album_name") or _text(item, "album"),
                 thumbnail=_thumbnail(item),
+                duration_seconds=_duration(item),
                 position=_integer(item, "list_position") or fallback_position,
             )
         )

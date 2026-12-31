@@ -444,3 +444,28 @@ def test_inventory_warning_migration(tmp_path):
     assert db.latest_run(1)["inventory_warning"] is None
     assert db.latest_run(1)["status"]=="complete"
     db.close()
+
+
+def test_history_migration_preserves_existing_jobs(tmp_path):
+    path = tmp_path / "history.sqlite"
+    db = Database(path)
+    url = "https://youtube.com/watch?v=abc"
+    old, _ = db.add_job(Source.YOUTUBE, url, url)
+    db.conn.execute("ALTER TABLE jobs DROP COLUMN card_json")
+    db.conn.execute("ALTER TABLE media_items DROP COLUMN duration_seconds")
+    db.conn.execute("ALTER TABLE playlist_run_items DROP COLUMN duration_seconds")
+    db.conn.commit()
+    db.close()
+
+    migrated = Database(path)
+    try:
+        job, = migrated.list_jobs(top_level_only=True)
+        assert job.id == old.id
+        assert job.raw_url == url
+        assert job.card["created_at"]
+        for table in ("media_items", "playlist_run_items"):
+            assert "duration_seconds" in {
+                r["name"] for r in migrated.conn.execute(f"PRAGMA table_info({table})")
+            }
+    finally:
+        migrated.close()

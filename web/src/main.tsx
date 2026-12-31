@@ -1,9 +1,11 @@
+import { JobHistory, type HistoryCard } from "./JobHistory";
 import {PlaylistBrowser} from "./PlaylistBrowser";
 import React, { FormEvent, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 
-type Job = {
+export type Job = {
+  card?: HistoryCard;
   playlist_run_id: number | null;
   pending_count: number;
   successful_count: number;
@@ -448,7 +450,7 @@ function App() {
             <section className="panel jobs-panel">
               <div className="jobs-toolbar">
                 <div>
-                  <h2>Jobs</h2>
+                  <h2>Previous Downloads</h2>
                   <p>{jobSummary}</p>
                 </div>
                 <div className="job-actions">
@@ -467,7 +469,7 @@ function App() {
                   </button>
                 </div>
               </div>
-              <JobTable
+              <JobHistory
                 jobs={jobs}
                 loading={loadingJobs && !jobsLoaded}
                 busyAction={busyAction}
@@ -596,94 +598,6 @@ function TrackedTable({
               </tr>
               {expanded.has(playlist.id) && (
                 <PlaylistBrowser endpoint={`/api/playlists/${playlist.id}/items`} revision={playlist} tracked columns={7} busy={!!busyAction} retry={playlist.job_id ? id=>retryChild(playlist.job_id!,id) : undefined} />
-              )}
-            </React.Fragment>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function JobTable({
-  jobs,
-  loading,
-  busyAction,
-  onRetry,
-  onSkip,
-  expanded,
-  onToggle,
-}: {
-  jobs: Job[];
-  loading: boolean;
-  busyAction: string | null;
-  onRetry: (job: Job, child?: number) => void;
-  onSkip: (job: Job) => void;
-} & ItemExpansionProps) {
-  if (loading && !jobs.length) return <div className="empty-state">Loading recent jobs...</div>;
-  if (!jobs.length) return <div className="empty-state">No jobs yet.</div>;
-  return (
-    <div className="table-wrap playlist-table">
-      <table>
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Source</th>
-            <th>Status</th>
-            <th>Playlist</th>
-            <th>URL</th>
-            <th>Output</th>
-            <th>Warning / Error</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {jobs.map((job) => (
-            <React.Fragment key={job.id}>
-              <tr>
-                <td className="mono">#{job.id}</td>
-                <td>{job.source}</td>
-                <td>
-                  <span className={`status ${job.status}`}>{job.status === "partial" ? "Partial success" : job.status}</span>
-                  {job.playlist_run_id && job.child_count > 0 ? <progress aria-label="Playlist progress" max={job.child_count} value={job.child_count-job.pending_count}/> : null}
-                </td>
-                <td>
-                  {job.playlist_id ? (
-                    <button className="expand-button" aria-expanded={expanded.has(-job.id)} onClick={() => onToggle(-job.id)}>
-                      <span aria-hidden>{expanded.has(-job.id) ? "▾" : "▸"}</span>
-                      {playlistContext(job)}
-                    </button>
-                  ) : (
-                    playlistContext(job)
-                  )}
-                </td>
-                <td className="url-cell" title={job.raw_url}>
-                  {job.raw_url}
-                  {job.allow_duplicate && <span className="duplicate-marker">duplicate</span>}
-                </td>
-                <td className="muted-cell">{job.output_path ?? "—"}</td>
-                <td className={job.last_error ? "error-cell" : "warning-cell"}>
-                  {job.last_error ?? job.last_warning ?? "—"}
-                </td>
-                <td>
-                  <div className="row-actions">
-                    <button
-                      className="link-button"
-                      onClick={() => onRetry(job)}
-                      disabled={!!busyAction || ["running","processing"].includes(job.status)}
-                    >
-                      {job.playlist_run_id && job.failed_count > job.child_error_count ? "Retry failed" : "Retry"}
-                    </button>
-                    <button disabled={["running","processing"].includes(job.status)} className="link-button danger" onClick={() => onSkip(job)}>
-                      Skip
-                    </button>
-                  </div>
-                </td>
-              </tr>
-              {job.playlist_id && expanded.has(-job.id) && (
-                <PlaylistBrowser endpoint={job.playlist_run_id ? `/api/jobs/${job.id}/items` : `/api/playlists/${job.playlist_id}/items`}
-                  revision={job} columns={8} busy={!!busyAction}
-                  retry={job.playlist_run_id && !job.pending_count ? id=>onRetry(job,id) : undefined}/>
               )}
             </React.Fragment>
           ))}
@@ -889,15 +803,6 @@ function playlistUrl(value: string) {
     (lower.includes("youtu") && (lower.includes("/playlist") || lower.includes("list="))) ||
     (lower.includes("open.spotify.com") && lower.includes("/playlist/"))
   );
-}
-
-function playlistContext(job: Job) {
-  if (job.playlist_run_id) return `${job.child_count-job.pending_count}/${job.child_count} processed`;
-  if (job.parent_id !== null) return `Child of #${job.parent_id}`;
-  if (job.child_count > 0) {
-    return `${job.child_created_count}/${job.child_count} new, ${job.child_error_count} errors`;
-  }
-  return job.job_kind === "playlist" ? "Playlist inventory" : "—";
 }
 
 function formatTime(value: string | null) {

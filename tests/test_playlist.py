@@ -96,6 +96,7 @@ def test_spotify_playlist_detection_and_metadata_parsing():
                     "url": "https://open.spotify.com/track/track123",
                     "name": "Song",
                     "artists": ["First", "Second"],
+                    "duration_ms": 203000,
                 }
             ]
         )
@@ -104,6 +105,7 @@ def test_spotify_playlist_detection_and_metadata_parsing():
     assert items.urls == ["https://open.spotify.com/track/track123"]
     assert items.entries[0].provider_id == "track123"
     assert items.entries[0].artist == "First, Second"
+    assert items.entries[0].duration_seconds == 203
 
 
 @pytest.mark.parametrize(
