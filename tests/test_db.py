@@ -469,3 +469,21 @@ def test_history_migration_preserves_existing_jobs(tmp_path):
             }
     finally:
         migrated.close()
+
+
+def test_single_history_combines_saved_title_and_local_cover(tmp_path):
+    db = Database(tmp_path / "history.sqlite")
+    url = "https://youtube.com/watch?v=example"
+    job, _ = db.add_job(Source.YOUTUBE, url, url)
+    db.conn.execute("UPDATE jobs SET card_json=? WHERE id=?", ('{"title":"My song"}', job.id))
+    db.conn.execute(
+        """INSERT INTO media_items(source,provider_id,normalized_url,title,artist,thumbnail,
+            created_at,updated_at) VALUES ('youtube','example',?,'Earlier title','Artist',
+            'https://i.ytimg.com/example.jpg',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""", (url,)
+    )
+    try:
+        card = db.list_jobs(top_level_only=True)[0].card
+        assert card["title"] == "My song"
+        assert card["thumbnails"] == ["https://i.ytimg.com/example.jpg"]
+    finally:
+        db.close()

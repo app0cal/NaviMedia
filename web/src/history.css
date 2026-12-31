@@ -231,3 +231,30 @@
     padding: 7px;
   }
 }
+
+.history-tools .history-warning {
+  width: 180px;
+  padding: 0;
+  border: 0;
+  background: white;
+  border-radius: 6px;
+  overflow: hidden;
+  vertical-align: top;
+  cursor: pointer;
+}
+.history-warning img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.history-tools:has(.history-warning) .history-popup {
+  top: 166px;
+}
+@container (max-width:620px) {
+  .history-tools .history-warning {
+    width: 156px;
+  }
+  .history-tools:has(.history-warning) .history-popup {
+    top: 100%;
+  }
+}

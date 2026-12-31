@@ -48,6 +48,13 @@ def _audio_card(files, lines):
 
     card = {}
     for line in lines:
+        if line.startswith("NAVI_TITLE="):
+            try:
+                title = json.loads(line.partition("=")[2])
+                if isinstance(title, str) and title.strip():
+                    card["title"] = title.strip()
+            except ValueError:
+                pass
         if line.startswith("NAVI_COVER="):
             try:
                 url = _thumbnail({"thumbnail": json.loads(line.partition("=")[2])})
@@ -56,16 +63,16 @@ def _audio_card(files, lines):
             except ValueError:
                 pass
     if len(files) == 1:
-        card["title"] = files[0].stem
         try:
             audio = mutagen.File(files[0], easy=True)
             if audio is not None:
                 for key in ("title", "artist", "album"):
-                    if audio.get(key):
+                    if audio.get(key) and key not in card:
                         card[key] = str(audio[key][0])
                 card["duration_seconds"] = round(audio.info.length)
         except (OSError, ValueError, TypeError, IndexError, AttributeError, OverflowError, mutagen.MutagenError):
-            return card
+            pass
+        card.setdefault("title", files[0].stem)
     return card
 
 
@@ -163,12 +170,31 @@ class Downloader:
             new_audio_files = files
         else:
             new_audio_files = _new_audio_files(output_root, started_at)
+        card = _audio_card(
+            new_audio_files, completed.stdout.splitlines() if job.source == Source.YOUTUBE else []
+        )
+        if job.source == Source.SPOTIFY and "/track/" in job.normalized_url:
+            import httpx
+            from .playlist import _thumbnail
+
+            try:
+                response = httpx.get(
+                    "https://open.spotify.com/oembed", params={"url": job.normalized_url}, timeout=3
+                )
+                response.raise_for_status()
+                metadata = response.json()
+                if isinstance(metadata, dict):
+                    title = metadata.get("title")
+                    if isinstance(title, str) and title.strip():
+                        card["title"] = title.strip()
+                    cover = _thumbnail({"thumbnail": metadata.get("thumbnail_url")})
+                    if cover:
+                        card["thumbnails"] = [cover]
+            except (httpx.HTTPError, ValueError):
+                pass
         return DownloadResult(
             output_path=output_root,
-            card=_audio_card(
-                new_audio_files,
-                completed.stdout.splitlines() if job.source == Source.YOUTUBE else [],
-            ),
+            card=card,
             warning=_combine_warnings(
                 warning,
                 self._apply_default_thumbnail(new_audio_files, plan.thumbnail_mode),
@@ -195,6 +221,8 @@ class Downloader:
             "after_move:NAVI_AUDIO=%(filepath)j",
             "--print",
             "after_move:NAVI_COVER=%(thumbnail)j",
+            "--print",
+            "after_move:NAVI_TITLE=%(title)j",
             "--no-quiet",
             "--extract-audio",
             "--audio-format",

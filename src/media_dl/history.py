@@ -27,6 +27,15 @@ def history_page(db, rows):
             [r["playlist_id"] for r in rows],
         )
     }
+    linked_media = {}
+    url_media = {}
+    for media in conn.execute(
+        f"""SELECT id, normalized_url, title, thumbnail FROM media_items
+        WHERE id IN ({marks}) OR normalized_url IN ({marks}) ORDER BY updated_at DESC,id DESC""",
+        [r["media_item_id"] for r in rows] + [r["normalized_url"] for r in rows],
+    ):
+        linked_media[media["id"]] = media
+        url_media.setdefault(media["normalized_url"], []).append(media)
     cards = {}
     if runs:
         run_ids = [r["id"] for r in runs.values()]
@@ -60,6 +69,14 @@ def history_page(db, rows):
         if run and (job.job_kind != "playlist" or run["status"] != job.status):
             run = None
         card = json.loads(row["card_json"] or "{}")
+        if job.job_kind != "playlist":
+            for media in [linked_media.get(job.media_item_id), *url_media.get(job.normalized_url, ())]:
+                if media is None:
+                    continue
+                if not card.get("title") and media["title"] and media["title"] != "Unknown title":
+                    card["title"] = media["title"]
+                if not card.get("thumbnails") and media["thumbnail"]:
+                    card["thumbnails"] = [media["thumbnail"]]
         if job.job_kind == "playlist" and not card.get("title"):
             card["title"] = titles.get(job.playlist_id)
         if run:

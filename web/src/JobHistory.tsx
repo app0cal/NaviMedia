@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import type { Job } from "./main";
 import { PlaylistBrowser } from "./PlaylistBrowser";
 import "./history.css";
+import warningImage from "./assets/download-warning.png";
 
 export type HistoryCard = {
   title?: string;
@@ -271,7 +272,25 @@ function JobCard({
   );
   const counts = new Map<string, number>();
   for (const s of states) counts.set(group(s), (counts.get(group(s)) || 0) + 1);
-  const title = c.title || j.normalized_url || j.raw_url;
+  const title = playlist
+    ? c.title || j.normalized_url || j.raw_url
+    : c.title?.trim() && !/^https?:\/\//i.test(c.title.trim())
+      ? c.title
+      : "Untitled track";
+  const copyButton = (
+    <button
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(j.raw_url);
+          setCopy("Copied");
+        } catch {
+          show("Job details");
+        }
+      }}
+    >
+      {copy}
+    </button>
+  );
   function toggle(name: string, el: HTMLButtonElement) {
     trigger.current = el;
     show(panel === name ? "" : name);
@@ -279,7 +298,10 @@ function JobCard({
   return (
     <article className="history-card">
       <div className="history-head">
-        <Artwork urls={c.thumbnails} count={total} />
+        <Artwork
+          urls={playlist ? c.thumbnails : c.thumbnails?.slice(0, 1)}
+          count={total}
+        />
         <div className="history-text">
           <h3>
             {title}{" "}
@@ -317,14 +339,16 @@ function JobCard({
           <div>
             {(warning || failed || j.last_error) && (
               <button
-                className="link-button"
-                style={{
-                  color: failed ? "var(--danger-link)" : "var(--warning-text)",
-                }}
-                aria-label="Download diagnostics"
+                className="history-warning"
+                aria-expanded={panel === "Diagnostics"}
+                aria-label={
+                  failed || j.last_error
+                    ? "View download error"
+                    : "View download warning"
+                }
                 onClick={(e) => toggle("Diagnostics", e.currentTarget)}
               >
-                ⚠
+                <img src={warningImage} alt="" />
               </button>
             )}
             <button
@@ -356,18 +380,7 @@ function JobCard({
                       Open source ↗
                     </a>
                   )}
-                  <button
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(j.raw_url);
-                        setCopy("Copied");
-                      } catch {
-                        show("Job details");
-                      }
-                    }}
-                  >
-                    {copy}
-                  </button>
+                  {copyButton}
                   <button onClick={() => show("Job details")}>
                     Job details
                   </button>
@@ -413,8 +426,8 @@ function JobCard({
                 </>
               ) : (
                 <>
-                  Job #{j.id} · {j.attempts} attempts<p>{j.raw_url}</p>Output{" "}
-                  {j.output_path || "—"}
+                  Job #{j.id} · {j.attempts} attempts<p>{j.raw_url}</p>
+                  {copyButton} Output {j.output_path || "—"}
                   <p>{j.last_error || j.last_warning}</p>
                 </>
               )}
