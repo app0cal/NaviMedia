@@ -38,6 +38,7 @@ class Job:
     playlist_id: int | None = None
     media_item_id: int | None = None
     job_kind: str = "download"
+    card: dict | None = None
     progress: dict | None = None
     playlist_title: str | None = None
     playlist_position: int | None = None
@@ -83,6 +84,7 @@ class PlaylistItem:
     thumbnail: str | None = None
     attempts: int = 0
     retryable: bool = False
+    duration_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -116,8 +118,12 @@ class Database:
                     self.conn.execute("ALTER TABLE playlist_runs ADD COLUMN inventory_warning TEXT")
 
         for table, fields in [
-            ("media_items", ("album", "thumbnail")),
-            ("playlist_run_items", ("album", "thumbnail", "artist", "url")),
+            ("jobs", ("card_json",)),
+            ("media_items", ("album", "thumbnail", "duration_seconds")),
+            (
+                "playlist_run_items",
+                ("album", "thumbnail", "artist", "url", "duration_seconds"),
+            ),
         ]:
             columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if not columns.issuperset(fields):
@@ -125,7 +131,10 @@ class Database:
                     columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
                     for name in fields:
                         if name not in columns:
-                            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")
+                            kind = "INTEGER" if name == "duration_seconds" else "TEXT"
+                            self.conn.execute(
+                                f"ALTER TABLE {table} ADD COLUMN {name} {kind}"
+                            )
 
     _nested = False
 
@@ -515,8 +524,8 @@ class Database:
             ).lastrowid
             self.conn.execute(
                 """INSERT INTO playlist_run_items
-                (run_id,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts,artist,album,thumbnail,url)
-                SELECT ?,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts,artist,album,thumbnail,url
+                (run_id,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts,artist,album,thumbnail,url,duration_seconds)
+                SELECT ?,media_item_id,child_job_id,position,title,status,error,skip_reason,attempts,artist,album,thumbnail,url,duration_seconds
                 FROM playlist_run_items WHERE run_id=?""",
                 (run, previous["id"]),
             )
@@ -659,7 +668,13 @@ class Database:
                 + "ORDER BY id DESC LIMIT ? OFFSET ?",
                 (limit, offset),
             ).fetchall()
-        return [self._job(row) for row in rows]
+        from .history import history_page
+
+        return (
+            history_page(self, rows)
+            if top_level_only
+            else [self._job(row) for row in rows]
+        )
 
     def next_queued(self) -> Job | None:
         """Return the oldest queued or retry job for manual processing."""
@@ -1029,14 +1044,14 @@ class Database:
                 self.conn.execute(
                     """
                     INSERT INTO media_items (
-                        source, provider_id, normalized_url, title, artist, album, thumbnail,
+                        source, provider_id, normalized_url, title, artist, album, thumbnail,duration_seconds,
                         created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(source, provider_id) DO UPDATE SET
                         normalized_url = excluded.normalized_url,
                         title = excluded.title,
-                        artist = excluded.artist, album=excluded.album,thumbnail=excluded.thumbnail,
+                        artist = excluded.artist, album=excluded.album,thumbnail=excluded.thumbnail,duration_seconds=coalesce(excluded.duration_seconds,media_items.duration_seconds),
                         updated_at = excluded.updated_at
                     """,
                     (
@@ -1047,6 +1062,7 @@ class Database:
                         artist,
                         getattr(entry, "album", None),
                         getattr(entry, "thumbnail", None),
+                        getattr(entry, "duration_seconds", None),
                         now,
                         now,
                     ),
@@ -1107,9 +1123,9 @@ class Database:
     def item_page(self, query, identity, q, status, limit, offset):
         """Filter trusted membership or run queries before paging."""
         sql = f"""FROM ({query}) WHERE instr(lower(coalesce(title,'') || ' ' || coalesce(artist,'') || ' ' || coalesce(album,'')),lower(?))>0
-            AND (?='' OR display_status=? OR (?='removed' AND active=0)
+            AND (?='' OR display_status=? OR (?='waiting' AND display_status IN ('pending','queued','retry')) OR (?='removed' AND active=0)
               OR (?='active' AND display_status IN ('pending','queued','retry','running')))"""
-        args = (identity, q.strip(), status, status, status, status)
+        args = (identity, q.strip(), status, status, status, status, status)
         total = self.conn.execute("SELECT count(*) " + sql, args).fetchone()[0]
         rows = self.conn.execute(
             "SELECT * " + sql + " ORDER BY active DESC,position,id LIMIT ? OFFSET ?",
@@ -1314,6 +1330,9 @@ def _row_to_playlist_item(row: sqlite3.Row) -> PlaylistItem:
         artist=row["artist"],
         album=row["album"],
         thumbnail=row["thumbnail"],
+        duration_seconds=row["duration_seconds"]
+        if "duration_seconds" in row.keys()
+        else None,
         retryable=bool(row["retryable"]) if "retryable" in row.keys() else False,
         attempts=row["attempts"] if "attempts" in row.keys() else 0,
         position=row["position"],

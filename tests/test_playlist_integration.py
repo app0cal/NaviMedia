@@ -318,3 +318,35 @@ def test_browser_snapshot_and_retry(library, monkeypatch):
     assert not client.get(inventory).json()["items"][0]["retryable"]
     item = client.get(history + "?q=artist&status=complete").json()["items"][0]
     assert item["album"] == "Album" and item["url"] == url
+
+
+def test_history_card_preserves_inventory_order_and_duration(library, monkeypatch):
+    from media_dl.playlist import parse_youtube_playlist_json
+
+    cfg, db, parent, outcomes, _ = library
+    inventory = parse_youtube_playlist_json(json.dumps({
+        "title": "History",
+        "entries": [
+            {"id":"video0", "duration":90, "thumbnail":"https://i.ytimg.com/one"},
+            None,
+            {"id":"video1", "duration":125},
+        ],
+    }))
+    monkeypatch.setattr("media_dl.worker.extract_youtube_playlist_items", lambda *_: inventory)
+    run_once(cfg)
+    client = TestClient(create_app(cfg))
+
+    def card():
+        return client.get("/api/jobs?top_level_only=true").json()["jobs"][0]["card"]
+
+    assert card()["title"] == "History"
+    assert card()["track_statuses"] == ["failed", "failed", "complete"]
+    assert card()["duration_seconds"] == 215
+    assert not card()["duration_complete"]
+    assert card()["thumbnails"] == ["https://i.ytimg.com/one"]
+    assert not card()["inventory_warning"]
+    outcomes[0] = "complete"
+    assert client.post(f"/api/jobs/{parent.id}/retry-failed").status_code == 200
+    run_once(cfg)
+    assert card()["track_statuses"] == ["complete", "failed", "complete"]
+    assert card()["duration_seconds"] == 215

@@ -24,6 +24,8 @@ type Song = {
 };
 type Props = {
   endpoint: string;
+  initialFilter?: string;
+  initialIndex?: number;
   columns: number;
   tracked?: boolean;
   revision: object;
@@ -201,6 +203,8 @@ function SongPanel({
 export function PlaylistBrowser({
   endpoint,
   columns,
+  initialFilter = "",
+  initialIndex,
   tracked,
   revision,
   retry,
@@ -218,8 +222,11 @@ export function PlaylistBrowser({
     }
   });
   const [q, search] = useState("");
-  const [status, filter] = useState("");
-  const [offset, go] = useState(0);
+  const [status, filter] = useState(initialFilter);
+  const [offset, go] = useState(
+    Math.floor((initialIndex ?? 0) / limit) * limit,
+  );
+  const pendingIndex = useRef(initialIndex);
   const [page, show] = useState<{ items: Song[]; total: number }>();
   const [error, fail] = useState(false);
   const [selection, select] = useState<Selection>();
@@ -245,6 +252,11 @@ export function PlaylistBrowser({
             return;
           }
           show(result);
+          if (pendingIndex.current !== undefined) {
+            const song = result.items[pendingIndex.current % limit];
+            if (song) select({ song });
+            pendingIndex.current = undefined;
+          }
           fail(false);
         } catch {
           if (!controller.signal.aborted) fail(true);
@@ -298,6 +310,12 @@ export function PlaylistBrowser({
               <option value="">All songs</option>
               <option value="failed">Failed</option>
               <option value="active">Active downloads</option>
+              {endpoint.startsWith("/api/jobs/") && (
+                <>
+                  <option value="running">Downloading</option>
+                  <option value="waiting">Pending</option>
+                </>
+              )}
               <option value="complete">Complete</option>
               <option value="skipped">Skipped</option>
               {!endpoint.startsWith("/api/jobs/") && (

@@ -1,0 +1,233 @@
+.history {
+  container-type: inline-size;
+  display: grid;
+  gap: 14px;
+}
+.history-card {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel-bg);
+  padding: 18px;
+}
+.history-head {
+  display: grid;
+  grid-template-columns: clamp(140px, 22cqw, 260px) minmax(0, 1fr) auto;
+  gap: 20px;
+  align-items: center;
+}
+.history-cover {
+  position: relative;
+  aspect-ratio: 16/9;
+  display: grid;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--table-head-bg);
+}
+.history-cover.quad {
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+}
+.history-cover img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  object-fit: cover;
+}
+.history-cover span {
+  margin: auto;
+  font-size: 23px;
+}
+.history-cover b {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  background: #070c17db;
+  color: white;
+  padding: 3px 7px;
+  font: 600 12px system-ui;
+  border-radius: 4px;
+}
+.history-text {
+  overflow-wrap: anywhere;
+}
+.history-text h3 {
+  margin: 0 0 5px;
+  font: 650 19px system-ui;
+  color: var(--heading);
+}
+.history-text small {
+  display: inline-block;
+  font: 500 13px system-ui;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 3px 8px;
+  vertical-align: middle;
+}
+.history-text p,
+.history-tools time,
+.history-progress {
+  font: 13px system-ui;
+  color: var(--muted);
+  margin: 5px 0 10px;
+}
+.history-tools {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: end;
+  justify-content: space-between;
+}
+.history-tools .link-button {
+  padding: 5px 8px;
+  font-size: 18px;
+}
+.history-popup {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  top: 36px;
+  width: min(300px, 84cqw);
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  max-height: 55vh;
+  overflow: auto;
+  font-size: 14px;
+}
+.history-popup button:not(.button),
+.history-popup a,
+.history-footer > div button {
+  background: none;
+  border: 0;
+  color: var(--link);
+  font: 500 14px system-ui;
+  text-align: left;
+  padding: 6px;
+}
+.history-popup button:first-child {
+  justify-self: end;
+}
+.history-popup button.danger {
+  color: var(--danger-link);
+}
+.history-popup button:hover,
+.history-footer > div button:hover {
+  text-decoration: underline;
+}
+.history-progress {
+  margin: 18px 0;
+  position: relative;
+}
+.history-progress b {
+  float: right;
+}
+.history-grid {
+  display: grid;
+  gap: 2px;
+  margin-top: 8px;
+}
+[data-tone="complete"] {
+  --tone: var(--success-border);
+}
+[data-tone="failed"] {
+  --tone: var(--danger-link);
+}
+[data-tone="running"] {
+  --tone: var(--link);
+}
+[data-tone="skipped"] {
+  --tone: var(--warning-text);
+}
+[data-tone="waiting"] {
+  --tone: var(--muted);
+}
+.history-grid button {
+  background: var(--tone);
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  height: 21px;
+  min-width: 0;
+}
+.history-grid button:is(:hover, :focus-visible) {
+  outline: 2px solid var(--heading);
+  z-index: 1;
+}
+.history-progress aside {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-text);
+  padding: 8px;
+  z-index: 2;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.history-footer,
+.history-footer > div {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.history-footer {
+  border-top: 1px solid var(--table-border);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.history-footer > div {
+  margin-right: auto;
+}
+.history-footer > div button {
+  color: var(--text);
+  font-size: 13px;
+}
+.history-footer button[data-tone]:before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+  margin-right: 6px;
+}
+.history-card table.playlist-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  margin-top: 12px;
+}
+@container (max-width:620px) {
+  .history-card {
+    padding: 12px;
+  }
+  .history-head {
+    grid-template-columns: 35% minmax(0, 1fr);
+    gap: 10px;
+  }
+  .history-tools {
+    grid-column: 1/-1;
+    flex-direction: row-reverse;
+    align-items: center;
+  }
+  .history-text h3 {
+    font-size: 16px;
+  }
+  .history-footer > div {
+    gap: 2px;
+  }
+  .history-footer .button {
+    font-size: 12px;
+    padding: 7px;
+  }
+}

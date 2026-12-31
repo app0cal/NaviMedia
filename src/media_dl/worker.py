@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import logging
 import time
 from collections.abc import Iterator
@@ -106,7 +107,14 @@ def _process_job_with_db(db: Database, downloader: Downloader, job_id: int):
                 if result.skip_reason:
                     db.skip(job.id, result.skip_reason)
                 else:
-                    db.mark_complete(job.id, str(result.output_path), warning=result.warning)
+                    if getattr(result, "card", None):
+                        db.conn.execute(
+                            "UPDATE jobs SET card_json=? WHERE id=?",
+                            (json.dumps(result.card), job.id),
+                        )
+                    db.mark_complete(
+                        job.id, str(result.output_path), warning=result.warning
+                    )
                 db.sync_media_for_job(job.id)
                 reconcile(db.conn, job.id)
     except Exception as exc:
@@ -164,8 +172,27 @@ def _process_playlist_job(db: Database, downloader: Downloader, job) -> None:
     with db.atomic():
         db.reconcile_playlist_items(playlist.id, entries)
         playlist = db.mark_playlist_check_success(playlist.id, title=items.title)
+        snapshot = dict(
+            title=items.title or playlist.title,
+            artist=items.creator,
+            track_count=len(entries) + items.error_count,
+            duration_seconds=sum(e.duration_seconds or 0 for e in entries),
+            duration_complete=not items.error_count
+            and all(e.duration_seconds for e in entries),
+            thumbnails=[e.thumbnail for e in entries if e.thumbnail][:4],
+        )
+        db.conn.execute(
+            "UPDATE jobs SET card_json=? WHERE id=?", (json.dumps(snapshot), job.id)
+        )
         if job.source == Source.YOUTUBE:
-            _expand_youtube(db, job, playlist, items.error_count, items.warning)
+            _expand_youtube(
+                db,
+                job,
+                playlist,
+                items.error_count,
+                items.warning,
+                items.error_positions,
+            )
             return
     if playlist.tracked:
         _expand_tracked_playlist_job(db, job, playlist.id, items.error_count)
@@ -199,7 +226,7 @@ def _extract_playlist_items(downloader: Downloader, job) -> PlaylistItems:
     raise ValueError(f"unsupported playlist source: {job.source}")
 
 
-def _expand_youtube(db, job, playlist, errors, warning):
+def _expand_youtube(db, job, playlist, errors, warning, positions=()):
     """Snapshot membership and schedule one download per distinct entry."""
     with db.atomic():
         run = db.conn.execute(
@@ -240,8 +267,8 @@ def _expand_youtube(db, job, playlist, errors, warning):
                     db.enqueue_work(child.id)
             db.conn.execute(
                 """INSERT INTO playlist_run_items
-                (run_id,media_item_id,child_job_id,position,title,status,skip_reason,artist,album,thumbnail,url)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (run_id,media_item_id,child_job_id,position,title,status,skip_reason,artist,album,thumbnail,url,duration_seconds)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run,
                     item.id,
@@ -254,12 +281,16 @@ def _expand_youtube(db, job, playlist, errors, warning):
                     item.album,
                     item.thumbnail,
                     item.url,
+                    item.duration_seconds,
                 ),
             )
         db.conn.executemany(
-            """INSERT INTO playlist_run_items(run_id,status,error)
-            VALUES (?,'failed','Unavailable playlist entry')""",
-            [(run,)] * errors,
+            """INSERT INTO playlist_run_items(run_id,position,status,error)
+            VALUES (?,?,'failed','Unavailable playlist entry')""",
+            [
+                (run, positions[i] if i < len(positions) else None)
+                for i in range(errors)
+            ],
         )
         db.conn.execute(
             """UPDATE jobs SET child_created_count=?,child_duplicate_count=?,
